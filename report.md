@@ -4,7 +4,7 @@
 
 Visual inspection of hot-rolled steel requires locating and identifying individual defects. An image can contain several instances and several defect classes, so an inspection system needs to report where each defect appears and how confident it is in the classification. This project builds a reproducible object-detection benchmark for that task using NEU-DET.
 
-The benchmark is designed to compare detection accuracy, localization quality, and CPU and GPU inference latency under a common protocol. The completed SSD300 VGG16 experiment examines how accurately the baseline locates each defect class and which errors account for missed or incorrect detections. [Benchmark protocol](README.md) · [Saved test report](runs/ssd-42-lr001-e100/test.json)
+The benchmark is designed to compare detection accuracy, localization quality, and CPU and GPU inference latency under a common protocol. The SSD300 VGG16 baseline measures per-class detection accuracy, localization errors, and inference speed on a Tesla T4. [Benchmark protocol](README.md) · [Saved test report](runs/ssd-42-lr001-e100/test.json) · [Saved timing report](runs/ssd-42-lr001-e100/timing.json)
 
 ## 2. Literature Review
 
@@ -85,7 +85,7 @@ For thresholded precision, recall, and F1, the evaluator processes predictions i
 
 ### 6.2 Runtime protocol
 
-The timing harness measures batch-one FP32 inference at confidence 0.25, using four CPU threads, 50 warm-up inferences and 500 timed inferences per repetition, with five repetitions per device. Pipeline timing begins with a decoded grayscale image in host memory and includes preprocessing, transfer, inference, postprocessing, and return of host outputs. Prepared-tensor timing begins with normalized, resized input on the device and includes inference and postprocessing. The harness reports FPS, median latency, p95 latency, and variability across repetitions. [Runtime harness](evaluation/runtime.py) · [Benchmark protocol](README.md)
+The timing harness measures batch-one FP32 inference at confidence 0.25 with TF32 disabled, four CPU threads, and at most 100 detections per image. For each device and timing path, it cycles through the test set for 50 warm-up inferences and 500 timed inferences per repetition, with five repetitions. Pipeline timing begins with a decoded grayscale image in host memory and includes preprocessing, transfer, inference, postprocessing, and return of host outputs. Prepared-tensor timing begins with normalized, resized input on the device and includes inference and postprocessing. The harness synchronizes CUDA around each timed inference and computes FPS as the number of timed images divided by their total elapsed time. [Runtime harness](evaluation/runtime.py) · [Benchmark protocol](README.md)
 
 ## 7. Results
 
@@ -124,12 +124,24 @@ Patches led at IoU 0.50, and pitted surface led when averaged across IoU thresho
 
 Confidence 0.30 achieved 70.99% micro F1 on validation. At that threshold, 106 of the 162 test false positives (65.4%) had same-class overlap of at least 0.10 but insufficient overlap for a match. The remaining false positives comprised 37 background errors, 15 duplicates, and 4 incorrect classes. Crazing contributed 40 of the localization errors and 57 missed boxes out of 106 annotated crazing instances. Lowering the threshold to 0.25 recovered 17 more true positives and added 32 false positives, leaving F1 close to the validation-selected operating point. [Saved test report](runs/ssd-42-lr001-e100/test.json)
 
-### 7.3 Scope and reproducibility
+### 7.3 GPU inference timing
 
-The measured results establish SSD300 VGG16 performance for one seed and one learning rate on the frozen NEU-DET split. Learning-rate comparisons, additional seeds, other detector results, ablations, and inference timings remain pending. The test images all contain annotated defects, so estimating production false alarms on clean steel requires verified defect-free samples. [Benchmark protocol and run status](README.md)
+The epoch-41 checkpoint was benchmarked on a Tesla T4 in Google Colab using the same 270-image test split as the accuracy evaluation. The timing runtime used an Intel Xeon CPU at 2.00 GHz with two logical cores and four configured PyTorch threads. The software environment was Linux, Python 3.13.18, Torch 2.14.1+cu130, Torchvision 0.29.1+cu130, and CUDA 13.0. SSD retained up to 400 candidates per foreground class before NMS at IoU 0.60. Peak allocated GPU memory during pipeline timing was **141.64 MiB** (148,523,008 bytes). [Saved timing report](runs/ssd-42-lr001-e100/timing.json)
 
-The run's training and test logs share manifest SHA-256 `defc17fe217da18190f504d780acb7ac5d1fe16c01a706d518f43c12e12a385d`. With the cleaned images and frozen exports in place, the saved checkpoint can be evaluated from the repository root with the command below. Reproduction uses the Git-ignored run files and dataset exports alongside the source. [Setup and evaluation instructions](README.md) · [Run manifest](runs/ssd-42-lr001-e100/manifest.json)
+| Tesla T4 timing path | FPS | Median latency (ms) | p95 latency (ms) |
+| --- | ---: | ---: | ---: |
+| Pipeline | 49.51 ± 0.26 | 20.11 ± 0.05 | 21.32 ± 0.39 |
+| Prepared tensor | 51.41 ± 0.23 | 19.37 ± 0.03 | 20.60 ± 0.32 |
+
+Values are the mean ± sample standard deviation across the five repetitions. The pipeline exceeds the proposal's illustrative 30 FPS prototype target on this Colab runtime.
+
+### 7.4 Scope and reproducibility
+
+The measured results establish SSD300 VGG16 performance for one seed and one learning rate on the frozen NEU-DET split. CPU inference timing, learning-rate comparisons, additional seeds, other detector results, and ablations remain pending. The test images all contain annotated defects, so estimating production false alarms on clean steel requires verified defect-free samples. [Benchmark protocol](README.md)
+
+The training, test, and timing logs share manifest SHA-256 `defc17fe217da18190f504d780acb7ac5d1fe16c01a706d518f43c12e12a385d`. With the cleaned images and frozen exports in place, the commands below rerun test accuracy and GPU timing from the repository root. Reproduction uses the Git-ignored run files and dataset exports alongside the source. [Setup and evaluation instructions](README.md) · [Run manifest](runs/ssd-42-lr001-e100/manifest.json)
 
 ```sh
 python main.py evaluate --device cuda --batch-size 4 --checkpoint runs/ssd-42-lr001-e100/best.pt --output runs/ssd-42-lr001-e100/test-reproduced.json
+python main.py benchmark --devices cuda --split test --checkpoint runs/ssd-42-lr001-e100/best.pt --warmup 50 --runs 500 --repeats 5 --cpu-threads 4 --output runs/ssd-42-lr001-e100/timing-reproduced.json
 ```
