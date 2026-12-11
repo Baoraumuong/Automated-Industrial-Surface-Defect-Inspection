@@ -4,3 +4,7 @@ notebook.docx
 dataset/raw
 dataset/cleaned
 venv
+proposal.docx
+__pycache__/
+dataset/benchmark/
+runs/

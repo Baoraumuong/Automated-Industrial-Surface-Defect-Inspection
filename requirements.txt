@@ -1,0 +1,7 @@
+torch==2.7.1
+torchvision==0.22.1
+numpy==2.4.6
+Pillow==13.0.0
+pycocotools==2.0.11
+psutil==7.1.0
+kagglehub==1.0.3
