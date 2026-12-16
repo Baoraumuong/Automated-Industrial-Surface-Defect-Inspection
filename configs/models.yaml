@@ -1,0 +1,6 @@
+# Native Torchvision transforms, fixed input size for YOLO.
+fasterrcnn: {epochs: 26, batch: 2, lr: 0.005, patience: 8, nms: 0.5, min_size: 800, max_size: 1333}
+retinanet: {epochs: 32, batch: 2, lr: 0.0025, patience: 10, nms: 0.5, min_size: 800, max_size: 1333}
+ssd300: {epochs: 70, batch: 4, lr: 0.001, patience: 15, nms: 0.45, imgsz: 300}
+yolov8s: {epochs: 80, batch: 8, patience: 20, imgsz: 640, nms: 0.7}
+yolov8m: {epochs: 80, batch: 4, patience: 20, imgsz: 640, nms: 0.7}

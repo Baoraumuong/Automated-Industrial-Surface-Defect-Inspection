@@ -1,0 +1,484 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern,microtype}
+\usepackage[margin=24mm,top=23mm,bottom=24mm,headheight=15pt]{geometry}
+\usepackage{amsmath,amssymb,booktabs,tabularx,graphicx,xcolor}
+\usepackage{caption,fancyhdr,titlesec,enumitem,fancyvrb}
+\usepackage[colorlinks=true,allcolors=teal]{hyperref}
+\definecolor{ink}{HTML}{18334A}
+\definecolor{sea}{HTML}{006F68}
+\definecolor{muted}{HTML}{476275}
+\hypersetup{pdftitle={Automated industrial surface defect inspection on NEU-DET},
+  pdfsubject={Comparative evaluation of five object detectors}}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\sffamily\color{muted}Steel surface inspection}
+\fancyhead[R]{\small\sffamily\color{muted}NEU-DET \enspace / \enspace Detector benchmark}
+\fancyfoot[R]{\small\sffamily\color{muted}\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\titleformat{\section}{\sffamily\Large\bfseries\color{ink}}{\thesection.}{.55em}{}
+\titleformat{\subsection}{\sffamily\large\bfseries\color{sea}}{\thesubsection}{.55em}{}
+\titlespacing*{\section}{0pt}{12pt}{6pt}
+\titlespacing*{\subsection}{0pt}{10pt}{4pt}
+\captionsetup{font=small,labelfont={bf,sf,color=sea},skip=5pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\emergencystretch}{2em}
+\setlist{nosep,leftmargin=1.55em,itemsep=3pt}
+\renewcommand{\arraystretch}{1.15}
+\newcommand{\fig}[3]{\par\medskip\begin{minipage}{\linewidth}\centering
+  \includegraphics[width=#1\linewidth]{#2}\captionof{figure}{#3}\end{minipage}\par}
+\newenvironment{resulttable}[1]{\par\medskip\begin{minipage}{\linewidth}\centering
+  \captionsetup{position=top}\captionof{table}{#1}\small}
+  {\end{minipage}\par\medskip}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\atFifty}{AP$_{50}$}
+\newcommand{\meanAP}{mAP$_{50:95}$}
+\begin{document}
+\thispagestyle{plain}
+{\sffamily\bfseries\color{sea}DEEP LEARNING \quad / \quad OBJECT DETECTION\par}
+\vspace{3mm}
+{\sffamily\bfseries\fontsize{25}{29}\selectfont\color{ink}Automated industrial surface defect inspection on NEU-DET\par}
+{\large\sffamily\color{muted}Accuracy, inference time and augmentation across five detectors\par}
+\medskip\hrule
+\section*{Abstract}
+We compare Faster R-CNN, RetinaNet, SSD300, YOLOv8s and YOLOv8m on six types of hot-rolled steel defects. After removing an exact duplicate and repeated annotations, we assigned 1,799 images to training, validation and test sets while keeping visually similar image groups together. We evaluated all detectors on the same 270 test images and timed single-image inference on a Tesla T4 and a two-thread CPU. YOLOv8s achieved 41.62\% mean average precision across intersection-over-union thresholds of 0.50 to 0.95 and processed 73.53 images per second on the GPU. YOLOv8m scored 41.57\% at approximately half that throughput. Faster R-CNN achieved the highest macro F1 at 72.70\%. For YOLOv8s, replacing the standard augmentation policy with flips alone reduced mean average precision by 4.97 percentage points. Crazing and rolled-in scale accounted for 103 of its 165 missed defects. These results support using YOLOv8s for an inspection prototype and prioritizing evaluation of missed defects and false alarms on production images.
+
+\section{Introduction}
+A steel inspector needs to know where a surface irregularity begins and ends. A single frame may contain several parallel scratches or a cluster of pits. An image-level label gives no indication of how many regions require examination. A detector can mark each region, but the value of those marks depends on their accuracy and how quickly they arrive.
+
+In the test split used here, 202 of 270 images contain multiple annotated boxes. A detector that finds one obvious defect in every such frame could still miss many individual instances. We therefore measure instance detection, class-specific recall and the time required to return a complete set of boxes for one image.
+
+We ask three questions.
+\begin{enumerate}
+\item Which configuration delivers the highest detection accuracy within the measured CPU and GPU throughput constraints?
+\item How do stricter localization requirements and the choice of defect class affect the ranking?
+\item What changes when we increase YOLOv8 model size or simplify the augmentation policy for the selected detector?
+\end{enumerate}
+We compare complete training and inference configurations. This choice reflects the practical decision of which trained system to prototype and limits the causal conclusions we can draw about architecture alone.
+
+\clearpage
+\section{Problem formulation and related work}
+\subsection{Detecting individual defects}
+Let $I$ be a grayscale image of width $W$ and height $H$. Its annotation is a set $G=\{(b_j,c_j)\}_{j=1}^{n}$, where $b_j=(x_j,y_j,w_j,h_j)$ gives a box's top-left corner and dimensions in pixels, and $c_j\in\{1,\ldots,6\}$ identifies a defect category. The detector returns a variable number of predictions
+\[
+ f_{\theta}(I)=\{(\hat b_k,\hat c_k,s_k)\}_{k=1}^{m},
+ \qquad 0\leq s_k\leq 1 .
+\]
+A score determines which detections survive a confidence threshold and their order for matching. We measure spatial agreement using intersection over union,
+\[
+ \operatorname{IoU}(b,\hat b)=\frac{|b\cap\hat b|}{|b\cup\hat b|}.
+\]
+For instance, two identical rectangles shifted horizontally by one third of their width have IoU $0.50$. A small absolute displacement can therefore change the outcome for a narrow defect. We therefore compare the rankings at multiple IoU thresholds.
+
+\subsection{From surface texture to object detection}
+Song and Yan studied how local binary patterns could recognize steel surface textures in the presence of noise~\cite{song}. He et al.\ combined features from different depths of a convolutional network to detect steel defects~\cite{he}. The distinction matters for our data. A small inclusion occupies a limited region, whereas pitting may extend across much of the image. Features that distinguish local textures and features that describe their spatial extent serve different purposes.
+
+\subsection{One-stage and two-stage detectors}
+Faster R-CNN shares convolutional features between a region proposal network and a second stage that classifies and refines proposed regions~\cite{ren}. SSD predicts offsets and classes for default boxes at several feature resolutions~\cite{liu}. RetinaNet applies focal loss to reduce the contribution of easily classified examples in dense prediction~\cite{lin}. YOLOv8 uses an anchor-free head with separate classification and box prediction paths~\cite{yolo}. We include small and medium YOLOv8 variants to compare capacity within one family.
+
+Huang et al.\ showed how detector comparisons depend on choices such as the feature extractor and input resolution~\cite{huang}. We preserve the input geometry used by each training configuration. To make the resulting costs comparable, we time a common operation from a decoded image to boxes returned to the host. In particular, the cost of resizing a small input is part of the measured operation.
+
+\clearpage
+\section{Dataset and preprocessing}
+\subsection{Source and annotation audit}
+The NEU-DET archive~\cite{he,data} contains 1,800 JPEG images of $200\times200$ pixels and 4,189 Pascal VOC object records. The three decoded channels carry the same grayscale information. Figure~\ref{fig:samples} illustrates the range of box shapes and textures.
+\fig{.77}{examples.png}{One training image per category with its annotated boxes in cyan. The panels use the same pixel scale.\label{fig:samples}}
+
+The cleaning routine pairs images and XML files by stem, including the annotation for \code{crazing_240.jpg} stored in the source validation directory. It standardizes filenames in XML. Two byte-identical images, \code{patches_101.jpg} and \code{patches_105.jpg}, had different box coordinates. We retained the former with its annotation and removed the latter with three boxes. Removing three additional repeated object records left 4,183 boxes.
+
+\subsection{Grouping and split assignment}
+We checked decoded pixel hashes, then screened $32\times32$ grayscale thumbnails for Pearson correlation of at least 0.98. The 26 flagged pairs formed groups through transitive links. The split builder assigned whole groups with seed 2026, targeting 70/15/15 proportions and balancing image counts and class incidence. Original archive directories serve as source locations only.
+
+\begin{resulttable}{Final allocation after grouping. Each identified group occurs in one split.}
+\begin{tabular*}{.91\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule Split & Images & Groups & Boxes & Boxes/image\\\midrule
+Training & 1,259 & 1,245 & 2,947 & 2.34\\
+Validation & 270 & 267 & 604 & 2.24\\
+Test & 270 & 268 & 632 & 2.34\\\midrule
+Total & 1,799 & 1,780 & 4,183 & 2.33\\\bottomrule
+\end{tabular*}
+\end{resulttable}
+
+\clearpage
+\subsection{Class distribution and box geometry}
+Balancing the number of images containing a class leaves variation in the number and size of individual boxes. We computed each test box's area as a fraction of the full image and its elongation as the longer side divided by the shorter side. The two medians in Table~\ref{tab:geometry} summarize these measures separately.
+
+\begin{resulttable}{Box counts by split and median geometry on the test set. Area is the percentage of image area inside a box.\label{tab:geometry}}
+\begin{tabular*}{.98\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{Annotated boxes} & \multicolumn{2}{c}{Test medians}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-6}
+Category & Train & Val. & Test & Area (\%) & Elongation\\\midrule
+Crazing & 482 & 100 & 106 & 20.95 & 1.94\\
+Inclusion & 709 & 145 & 156 & 4.52 & 2.79\\
+Patches & 620 & 122 & 135 & 9.72 & 1.46\\
+Pitted surface & 303 & 66 & 63 & 58.91 & 1.43\\
+Rolled-in scale & 439 & 96 & 93 & 13.86 & 1.39\\
+Scratches & 394 & 75 & 79 & 7.92 & 6.20\\\midrule
+Total & 2,947 & 604 & 632 & & \\\bottomrule
+\end{tabular*}
+\end{resulttable}
+
+The median pitted-surface box covers roughly thirteen times the image area of the median inclusion box. Scratches have the most elongated boxes. These measurements motivate two checks on performance. We report class averages so that the 156 inclusions cannot outweigh the 63 pitted surfaces simply by frequency, and we inspect detection quality across several overlap requirements.
+
+\subsection{Coordinate conversion and consistency checks}
+We validate the image dimensions, class labels and coordinate bounds. For an inclusive, one-based VOC box $(x_1,y_1,x_2,y_2)$, the COCO representation is
+\[
+ (x,y,w,h)=(x_1-1,\ y_1-1,\ x_2-x_1+1,\ y_2-y_1+1).
+\]
+This preserves the last pixel on each axis. The evaluator includes objects marked difficult. For YOLO, the same boxes become normalized center coordinates and sizes,
+\[
+ \left((x+w/2)/W,\ (y+h/2)/H,\ w/W,\ h/H\right).
+\]
+The COCO labels run from 1 to 6 and the YOLO labels from 0 to 5. The adapter reverses this shift on export. The preparation script verifies that the two representations contain the expected image IDs and box counts. All seven training records and their evaluations carry the same SHA-256 digest of the split manifest.
+
+\clearpage
+\section{Implementation}
+\subsection{Shared pipeline}
+We fine-tune five COCO-pretrained detectors on the same split. Each receives three copies of the grayscale intensity. Torchvision reads pixel coordinates for opposite box corners, while Ultralytics reads normalized centers and sizes. At inference we process one image at a time, map predictions back to the original $200\times200$ grid and export scored COCO boxes. This lets us evaluate different confidence thresholds on the same predictions.
+
+\subsection{Detector-specific methods}
+\textbf{Torchvision input and optimization.} We divide pixel values by 255 and independently flip each training image and its boxes horizontally and vertically with probability 0.5 per axis. The two ResNet-50 feature pyramid network (FPN) v2 models standardize the channels using ImageNet means and standard deviations. They resize the short side to 800 pixels, subject to a 1,333-pixel long-side limit. On NEU-DET this multiplies each box coordinate by four. We fine-tune the last three ResNet stages, the pyramid and the detection heads.
+
+For all three \href{https://github.com/pytorch/vision/tree/v0.22.1/torchvision/models/detection}{Torchvision 0.22.1 detectors}, we sum the model's loss terms and take one stochastic gradient descent step per minibatch. Momentum is 0.9 and weight decay is $5\times10^{-4}$. During the first three epochs the learning rate rises linearly from 10\% of the base rate in Table~\ref{tab:training}. It then decays toward zero on a cosine schedule. We use mixed precision on CUDA and clip the gradient norm to 10 before each update.
+
+\textbf{Faster R-CNN.} The region proposal network~\cite{ren} scores anchors at five pyramid levels and predicts corrections to their coordinates. We sample up to 256 anchors per image and use binary cross-entropy to predict whether each contains a defect and smooth $L_1$ loss to refine its box. The second stage samples up to 512 regions, labeling a region as foreground if its IoU with a reference reaches 0.50. RoI Align extracts a $7\times7$ feature grid per region. We train a new predictor with seven-way cross-entropy (six defects and background) and class-specific smooth $L_1$ box loss.
+
+At inference, non-maximum suppression (NMS) at IoU 0.70 prunes proposals within each pyramid level. Up to 1,000 proposals pass to the second stage. It refines the boxes, discards background scores and applies NMS separately to each defect class at IoU 0.50.
+
+\textbf{RetinaNet.} Three scales and three aspect ratios give nine anchors per pyramid location. We retain the COCO box regressor and replace the final $3\times3$ classification convolution. Its seven logits per anchor have initial bias $-\log(99)$, a 0.01 prior per output. We mark each reference's best matches and anchors with IoU $\geq 0.50$ as positive. Among the rest, anchors below 0.40 receive all-zero targets and the others are ignored. Sigmoid focal loss~\cite{lin} downweights easy examples. Generalized IoU loss trains the regressor on positives.
+
+At inference we mask the unused class-zero logit, preserving defect IDs 1--6. We rank anchor--class pairs by sigmoid score, decode up to 1,000 candidates per level and apply class-wise NMS at IoU 0.50.
+
+\textbf{SSD300.} For a grayscale value $g$ on the original 0--255 scale, SSD's normalization gives approximately $(g-123,g-117,g-104)$. The model resizes this input to $300\times300$. We transfer the VGG16 feature extractor and class-independent box regressor from COCO, initialize a seven-class head and fine-tune the full network.
+
+Across six feature maps, SSD~\cite{liu} matches each reference to its best default box and accepts additional matches at IoU $\geq 0.50$. It learns offsets with smooth $L_1$ loss. Classification uses cross-entropy on positives and up to three high-loss background boxes per positive. At inference SSD decodes offsets, ranks boxes by foreground softmax score and keeps up to 400 candidates per class before class-wise NMS at IoU 0.45.
+
+\clearpage
+\textbf{YOLOv8s and YOLOv8m.} We initialize each model from its corresponding Ultralytics checkpoint and adapt the classification branch to six defects~\cite{yolo}. The small model uses depth and width multipliers of 0.33 and 0.50. The medium model uses 0.67 and 0.75. Both combine features from multiple backbone stages and predict at strides of 8, 16 and 32 pixels. A $640\times640$ input therefore gives $80\times80$, $40\times40$ and $20\times20$ grids, or 8,400 candidate locations per image.
+
+\textbf{Input and augmentation.} Ultralytics scales intensities to $[0,1]$. At inference, aspect-preserving resizing enlarges a square NEU-DET image by a factor of 3.2 without padding. During training, mosaic combines four images and transforms their boxes into the new frame. The baseline enables mosaic for epochs 1--70 and uses individual images for epochs 71--80. Other settings include horizontal flips with probability 0.5, translation by up to 10\% per axis, scale factors from 0.5 to 1.5 and random brightness changes. Vertical flipping is disabled.
+
+\textbf{Training targets and losses.} At each grid point, separate branches predict six class scores and four distributions over distances to the box edges. Each distribution has 16 bins. The task-aligned assigner ranks points inside each reference box using both the predicted class score and the overlap of the predicted box with the reference. It selects up to ten points per reference and resolves competing assignments by overlap.
+
+We use binary cross-entropy for the class targets, complete IoU loss for the decoded boxes and distribution focal loss for the four edge distances. The respective loss weights are 0.5, 7.5 and 1.5. The edge loss assigns weight to the two bins bracketing each target distance, allowing the model to learn fractional offsets.
+
+\textbf{Optimization.} Automatic optimizer selection in Ultralytics 8.3.221 chose AdamW for both runs, with base learning rate 0.001, $(\beta_1,\beta_2)=(0.9,0.999)$ and weight decay $5\times10^{-4}$ on regularized weights. After a three-epoch warm-up the learning rate decays linearly. The trainer accumulates gradients toward a nominal batch of 64 images. After warm-up this takes eight minibatches of eight for YOLOv8s and sixteen minibatches of four for YOLOv8m. Both use mixed precision on CUDA.
+
+\textbf{Inference.} The decoder takes the expected distance to each edge, converts the distances to pixels using the grid stride and constructs a box around the grid point. We keep the highest-scoring class per point, apply class-wise NMS at IoU 0.70 and add one to the class ID for export.
+
+\subsection{Checkpoint selection and confidence tuning}
+We fixed the training schedules and NMS settings before fitting each baseline. We used validation to select a checkpoint and then a single confidence threshold for all six classes.
+
+\textbf{Checkpoint.} After every epoch, Torchvision uses the shared COCO evaluator to measure validation \meanAP{}. YOLO uses its native validation \meanAP{} on exponentially averaged weights. Each trainer retains its highest-scoring checkpoint and stops when its patience expires or it reaches the epoch limit. Native YOLO validation allows multiple labels per location and up to 300 detections per image. We therefore recompute all comparison scores from the common export.
+
+To resume interrupted runs, the Torchvision trainer saves the latest model, optimizer and mixed-precision scaler separately from the best weights. The YOLO trainer keeps its native checkpoints and exports a copy of the best one with the optimizer state removed.
+
+\textbf{Confidence.} For AP we export up to 100 detections per image with a score floor of 0.001. For precision, recall and F1 we evaluate thresholds $0.05,0.06,\ldots,0.95$ on each checkpoint's validation predictions. We choose the lowest threshold maximizing macro F1 at matching IoU 0.50 and freeze it for testing (Table~\ref{tab:accuracy}). This search leaves NMS unchanged.
+
+\clearpage
+\section{Experiments and results}
+\subsection{Training setup}
+We ran each baseline once with training seed 42. Table~\ref{tab:training} combines the settings in the model configuration file with the recorded training histories. The base learning rate (LR) is the reference rate for the schedule. Ultralytics selected it automatically for both YOLO models.
+\begin{resulttable}{Baseline schedules and elapsed time. Epochs show completed / maximum, Best gives the retained epoch, and patience counts epochs without improvement. NMS gives the final suppression IoU.\label{tab:training}}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrrr@{}}
+\toprule
+Detector & Side (px) & Batch & Epochs & Best & Patience & Base LR & NMS & h:mm:ss\\\midrule
+Faster R-CNN & 800 & 2 & 26/26 & 24 & 8 & 0.005 & .50 & 5:11:00\\
+RetinaNet & 800 & 2 & 24/32 & 14 & 10 & 0.0025 & .50 & 1:05:49\\
+SSD300 & 300 & 4 & 49/70 & 34 & 15 & 0.001 & .45 & 0:50:06\\
+YOLOv8s & 640 & 8 & 80/80 & 79 & 20 & 0.001 & .70 & 0:53:21\\
+YOLOv8m & 640 & 4 & 80/80 & 80 & 20 & 0.001 & .70 & 1:36:37\\\bottomrule
+\end{tabular*}
+\end{resulttable}
+
+RetinaNet peaked at epoch 14 and stopped after ten further epochs without improvement. SSD300 peaked at epoch 34 and stopped at epoch 49. Faster R-CNN and both YOLO models completed their schedules. Only YOLOv8m achieved its best validation score in the final epoch.
+
+Elapsed training times include validation and checkpoint handling. YOLO cached the training images in RAM. The training sessions ran independently, so these observations cannot isolate differences in hardware or storage speed.
+
+\subsection{Evaluation protocol}
+The COCO evaluator~\cite{coco} computes interpolated precision at 101 recall levels. We report \atFifty{} at IoU 0.50 and \meanAP{} averaged across classes and ten IoU thresholds $0.50,0.55,\ldots,0.95$. We use mAP for the latter throughout the results.
+
+At a fixed confidence, predictions in descending score order match the highest-IoU available reference of the same class at IoU $\geq0.50$. Each reference can match once. For class $c$ the counts give
+\[
+ P_c=\frac{TP_c}{TP_c+FP_c},\qquad R_c=\frac{TP_c}{TP_c+FN_c},
+ \qquad F_{1,c}=\frac{2TP_c}{2TP_c+FP_c+FN_c}.
+\]
+We average each metric over the six classes, assigning zero for an undefined ratio. For example, YOLOv8s suppresses overlapping predictions of the same class at IoU 0.70. Its validation-selected confidence of 0.31 determines which remaining boxes enter the F1 calculation. A retained box must then match a reference at IoU $\geq 0.50$ to count as a true positive.
+
+\clearpage
+\subsection{Model selection}
+We used validation mAP and measured GPU throughput to select a baseline for the augmentation experiment. A detector is dominated if another is at least as good on both measures and better on one. Among the remaining detectors the rule selects the highest validation mAP, breaking ties by throughput. The code uses CPU throughput if any GPU result is missing.
+
+\begin{resulttable}{Selection measures and model sizes. Checkpoint sizes use decimal MB and reflect the saved serialization format.}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Detector & Val. \atFifty{} & Val. mAP & GPU FPS & Params (M) & File (MB)\\\midrule
+Faster R-CNN & 69.99 & 36.19 & 7.08 & 43.28 & 173.51\\
+RetinaNet & 65.52 & 31.52 & 11.41 & 36.46 & 146.17\\
+SSD300 & 70.70 & 34.78 & 31.69 & 24.41 & 97.68\\
+YOLOv8s & 72.16 & \textbf{41.71} & \textbf{73.53} & 11.14 & 22.55\\
+YOLOv8m & \textbf{72.33} & 41.15 & 36.96 & 25.86 & 52.07\\\bottomrule
+\end{tabular*}
+\end{resulttable}
+
+YOLOv8s was the only model on this frontier. It led YOLOv8m by 0.56 percentage points in validation mAP and processed nearly twice as many frames per second. The selection rule uses throughput measured on decoded test images but does not use their labels or test AP.
+
+\subsection{Held-out detection results}
+\begin{resulttable}{Test results on 270 images. The confidence $t$ comes from validation. AP, macro precision (P), recall (R) and F1 are percentages. AP$_{75}$ was recomputed from the exported boxes.\label{tab:accuracy}}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
+\toprule
+Detector & \atFifty{} & AP$_{75}$ & mAP & $t$ & Macro P & Macro R & Macro F1\\\midrule
+Faster R-CNN & 75.09 & 33.45 & 38.51 & .57 & \textbf{71.43} & \textbf{74.85} & \textbf{72.70}\\
+RetinaNet & 68.18 & 24.80 & 31.75 & .36 & 63.53 & 67.33 & 64.93\\
+SSD300 & 72.96 & 29.68 & 35.51 & .23 & 70.03 & 73.84 & 71.80\\
+YOLOv8s & 75.66 & 39.37 & \textbf{41.62} & .31 & 68.80 & 73.56 & 70.88\\
+YOLOv8m & \textbf{76.11} & \textbf{39.52} & 41.57 & .30 & 69.33 & 72.28 & 70.39\\\bottomrule
+\end{tabular*}
+\end{resulttable}
+
+The choice of metric changes the ranking. At the selected operating point Faster R-CNN leads YOLOv8s by 1.82 points in macro F1. SSD300 ranks second on macro F1 despite ranking fourth on mAP. F1 measures one decision rule at a fixed overlap requirement. AP integrates the ranked detections over recall, and mAP additionally rewards closer spatial agreement.
+
+The two YOLO variants differ by just 0.05 points in test mAP. YOLOv8m leads on both \atFifty{} and AP$_{75}$. A difference this small from one training seed gives little evidence of a repeatable accuracy advantage for either variant. Throughput provides a clearer basis for choosing between them.
+
+\clearpage
+\subsection{Inference efficiency}
+We timed batch-one inference on a Tesla T4 and an Intel Xeon CPU at 2.00\,GHz with two PyTorch threads. Each call starts with a decoded grayscale array and ends with boxes, labels and scores on the host. This includes channel replication, native preprocessing, device transfers, prediction and postprocessing. Image decoding, model loading and display are outside the timer. We use a common confidence of 0.25 for timing, independently of the accuracy thresholds.
+
+CUDA synchronization brackets each GPU call. After 20 warm-ups we measure 200 calls. CPU timing uses ten warm-ups and at most 100 measured calls. The CPU loop stops early when elapsed time including warm-up plus the longest measured call reaches 115 seconds. Throughput is the reciprocal of the mean time in seconds. Median and 95th-percentile (p95) latency describe the timing distribution.
+
+\begin{resulttable}{Timing at batch size one. Latencies are in ms. $n$ counts measured CPU calls. Peak is allocated GPU memory in decimal MB during the measurement.}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
+\toprule
+&\multicolumn{3}{c}{CPU}&\multicolumn{4}{c}{GPU ($n=200$ each)}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-8}
+Detector & $n$ & FPS & Median & FPS & Median & p95 & Peak\\\midrule
+Faster R-CNN & 4 & 0.12 & 8089.72 & 7.08 & 140.50 & 151.56 & 731.85\\
+RetinaNet & 20 & 0.27 & 3092.11 & 11.41 & 86.10 & 96.44 & 324.91\\
+SSD300 & 100 & 1.28 & 646.43 & 31.69 & 23.67 & 50.97 & 182.96\\
+YOLOv8s & 100 & \textbf{2.11} & 380.84 & \textbf{73.53} & 13.34 & 16.33 & 117.43\\
+YOLOv8m & 85 & 0.84 & 950.94 & 36.96 & 27.10 & 28.35 & 252.60\\\bottomrule
+\end{tabular*}
+\end{resulttable}
+
+\fig{.99}{speed.pdf}{Test mAP against mean throughput. The vertical scales match. The CPU and GPU horizontal scales differ. Higher and farther right indicates better performance on both measures.}
+
+At an illustrative 30 frames/s, each frame has a 33.3\,ms budget. SSD300 averages 31.69 frames/s on the GPU but its p95 latency reaches 50.97\,ms. Both YOLO variants stay below 33.3\,ms at p95 for the measured operation. The remaining time must also cover acquisition and downstream processing in an inspection system.
+
+\clearpage
+\subsection{Localization and category performance}
+\fig{.92}{overlap.pdf}{Test AP at each overlap threshold, recomputed with the shared COCO evaluator from the exported predictions. Each curve's ten values average to the corresponding test mAP.}
+
+Faster R-CNN trails YOLOv8s by only 0.57 points at IoU 0.50. At IoU 0.75 the gap grows to 5.92 points. YOLOv8s itself falls from 75.66\% at 0.50 to 17.41\% at 0.85. Finding a plausible region and estimating its precise boundaries remain distinct challenges. At IoU 0.95 every detector scores below 3\%.
+
+\fig{.97}{class-ap.pdf}{Class AP (\%) averaged over IoU 0.50 to 0.95. Bold entries mark column maxima. Each class contributes equally to the final mAP.}
+
+Crazing has the lowest AP for every model. The range for this class is 11.30--17.39\%, whereas every detector exceeds 49\% on patches. YOLOv8m leads in five of six columns. YOLOv8s gains 1.82 points on patches, enough to offset the other five small deficits in the mean.
+
+Box geometry alone gives an incomplete explanation. Inclusions have the smallest median footprint, yet YOLOv8s reaches 40.75\% AP on inclusions compared with 17.23\% on the much larger crazing boxes. Scratches, the most elongated class, reach 49.22\%. A useful next check is whether annotators agree on how to divide a network of fine cracks into separate boxes.
+
+\clearpage
+\subsection{Errors at the selected operating points}
+We classify unmatched predictions in a fixed order. An overlap of at least 0.50 with an already matched box of the same class counts as a duplicate. The same overlap with a different class counts as a class error. Remaining detections with same-class IoU of at least 0.10 count as localization errors. We label the rest background. An unmatched reference contributes one false negative.
+
+\begin{resulttable}{Test instance counts at the validation-selected thresholds. The four rightmost columns partition all false positives.}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
+\toprule
+Detector & TP & FP & FN & Duplicate & Class & Location & Background\\\midrule
+Faster R-CNN & 470 & 213 & 162 & 10 & 1 & 152 & 50\\
+RetinaNet & 418 & 247 & 214 & 23 & 5 & 166 & 53\\
+SSD300 & 467 & 207 & 165 & 4 & 6 & 139 & 58\\
+YOLOv8s & 467 & 203 & 165 & 26 & 2 & 113 & 62\\
+YOLOv8m & 453 & 193 & 179 & 23 & 1 & 95 & 74\\\bottomrule
+\end{tabular*}
+\end{resulttable}
+
+\fig{.77}{detections.png}{Selected YOLOv8s test cases at confidence 0.31. The top row shows annotations in cyan and the bottom row shows retained detections in orange. The examples illustrate different outcomes.}
+
+All three scratches match in image 1227. In image 49, no crazing prediction survives the threshold. In image 974, a rolled-in scale box scores 0.49 but spans only about 25 of the annotated 70 pixels in height. Its IoU falls below 0.50, so it contributes both a localization error and a miss. Localization errors account for 113 of 203 YOLOv8s false positives.
+
+\clearpage
+\subsection{Augmentation ablation}
+We reused the selected YOLOv8s checkpoint and trained two additional models from the same pre-trained initialization. Each condition used the same split, seed, 640-pixel resolution, batch size of eight and 80 epochs. We selected a confidence threshold separately for each condition.
+
+\begin{itemize}
+\item \textbf{Baseline.} Standard Ultralytics augmentation with mosaic disabled for the final ten epochs.
+\item \textbf{Flips.} Independent horizontal and vertical flips with probability 0.5 each. The trainer disables mosaic, mixing, additional geometric and HSV transforms and removes the Albumentations stage.
+\item \textbf{Flips plus intensity.} The same flips followed by contrast and brightness adjustment. For image mean $\mu$ and independent $a,b\sim U(0.9,1.1)$, the trainer computes $\operatorname{clip}_{[0,1]}(b[a(I-\mu)+\mu])$.
+\end{itemize}
+
+\fig{.88}{augmentation.pdf}{Native validation trajectories from the three training histories. Table~\ref{tab:abl} uses the common evaluator on retained checkpoints.}
+
+\begin{resulttable}{YOLOv8s ablation. The final column gives the test mAP change in percentage points from the baseline, calculated before rounding.\label{tab:abl}}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrrr@{}}
+\toprule
+Policy & Val. mAP & Test \atFifty{} & Test mAP & $t$ & Macro F1 & FN & $\Delta$\\\midrule
+Baseline & 41.71 & 75.66 & 41.62 & .31 & 70.88 & 165 & 0.00\\
+Flips & 36.83 & 69.81 & 36.65 & .38 & 66.92 & 206 & $-4.97$\\
+Flips + intensity & 36.69 & 68.18 & 35.70 & .30 & 66.86 & 212 & $-5.92$\\\bottomrule
+\end{tabular*}
+\end{resulttable}
+
+The standard policy leads on every class in AP averaged across IoU thresholds. Flips alone lose the most AP on scratches ($-6.99$ points). Adding intensity variation to flips raises pitted-surface AP from 49.47 to 51.57 and scratch AP from 42.23 to 43.57, but inclusion AP falls from 39.36 to 34.50. The net change is $-0.96$ points in mAP. The baseline comparison changes several transforms together, so we cannot attribute its gain to mosaic alone.
+
+\clearpage
+\section{Discussion and limitations}
+\subsection{What determines the choice of detector?}
+YOLOv8s offers the strongest combination of mAP and speed on both devices in this benchmark. YOLOv8m uses 2.32 times as many parameters and takes nearly twice as long per GPU frame. The larger model scores slightly higher on five classes but loses ground on patches. An inspection line that places a higher cost on missing rolled-in scale than on missing patches could favor the larger model. That decision requires measuring recall at the line's chosen false-alarm limit.
+
+Faster R-CNN warrants consideration when the objective is macro F1 and there is sufficient time for offline inspection. Its lead of 1.82 points over YOLOv8s comes with a GPU throughput of 7.08 versus 73.53 frames/s. It finds three more ground-truth instances overall and produces ten additional false positives. These totals illustrate why the cost of a miss, the burden of reviewing alerts and the relative importance of each class need explicit weights.
+
+\subsection{Where would improvements matter most?}
+Crazing accounts for 106 of 632 test boxes but 63 of 165 YOLOv8s misses. At the selected threshold, its recall is 40.57\%, compared with 87.41\% for patches. Rolled-in scale accounts for 40 further misses. Together the two classes represent 31.5\% of test boxes and 62.4\% of misses. Reviewing annotation consistency and testing class-specific thresholds on new validation data would directly address this concentration of errors.
+
+\subsection{Limits of the evidence}
+\textbf{Sampling.} The split prevents overlap of identified duplicate groups. Without strip, production batch or camera identifiers, it cannot guarantee independence at the acquisition level. All images contain defects. Background errors on these frames cannot establish a false-alarm rate on defect-free steel.
+
+\textbf{Experimental control.} Each configuration has one seed. The small differences between the two YOLO models may vary under repeated training. Input resolution, batch size and augmentation differ across configurations. The completed experiment isolates neither input resolution nor the causal effect of model capacity. The ablation covers one family and one resolution.
+
+\textbf{Runtime.} The CPU time budget produced only four measured calls for Faster R-CNN and twenty for RetinaNet. These are rough throughput estimates. Deterministic execution, framework kernels, thread count and host load may affect latency. A production test should measure the full acquisition-to-alert path on the intended hardware.
+
+\section{Conclusion}
+We select YOLOv8s with its original augmentation policy for the next prototype. It delivered 41.62\% test mAP and 16.33\,ms p95 GPU latency. The largest unresolved risk is missed crazing. Before setting an operating threshold for a line, we would measure recall and false alarms on independently acquired strips that include clean material.
+
+\clearpage
+\begin{thebibliography}{9}
+\setlength{\itemsep}{7pt}
+\bibitem{song} K. Song and Y. Yan.
+A noise robust method based on completed local binary patterns for hot-rolled steel strip surface defects.
+\emph{Applied Surface Science}, 285, 858--864, 2013.
+\href{https://doi.org/10.1016/j.apsusc.2013.09.002}{doi:10.1016/j.apsusc.2013.09.002}.
+
+\bibitem{he} Y. He, K. Song, Q. Meng and Y. Yan.
+An end-to-end steel surface defect detection approach via fusing multiple hierarchical features.
+\emph{IEEE Transactions on Instrumentation and Measurement}, 69(4), 1493--1504, 2020.
+\href{https://doi.org/10.1109/TIM.2019.2915404}{doi:10.1109/TIM.2019.2915404}.
+
+\bibitem{ren} S. Ren, K. He, R. Girshick and J. Sun.
+Faster R-CNN: Towards real-time object detection with region proposal networks.
+\emph{Advances in Neural Information Processing Systems}, 2015.
+\href{https://arxiv.org/abs/1506.01497}{arXiv:1506.01497}.
+
+\bibitem{liu} W. Liu et al.
+SSD: Single shot MultiBox detector.
+\emph{European Conference on Computer Vision}, 2016.
+\href{https://arxiv.org/abs/1512.02325}{arXiv:1512.02325}.
+
+\bibitem{lin} T.-Y. Lin, P. Goyal, R. Girshick, K. He and P. Doll\'ar.
+Focal loss for dense object detection.
+\emph{IEEE International Conference on Computer Vision}, 2017.
+\href{https://arxiv.org/abs/1708.02002}{arXiv:1708.02002}.
+
+\bibitem{yolo} Ultralytics.
+\href{https://docs.ultralytics.com/models/yolov8/}{YOLOv8 model documentation}.
+Implementation used in the project requirements:
+\href{https://github.com/ultralytics/ultralytics/tree/v8.3.221}{Ultralytics 8.3.221}.
+
+\bibitem{huang} J. Huang et al.
+Speed/accuracy trade-offs for modern convolutional object detectors.
+\emph{IEEE Conference on Computer Vision and Pattern Recognition}, 2017.
+\href{https://arxiv.org/abs/1611.10012}{arXiv:1611.10012}.
+
+\bibitem{data} K. Dikshit.
+\href{https://www.kaggle.com/datasets/kaustubhdikshit/neu-surface-defect-database}{NEU Surface Defect Database}.
+Kaggle distribution of the NEU-DET images and Pascal VOC annotations.
+
+\bibitem{coco} COCO Consortium.
+\href{https://github.com/cocodataset/cocoapi/blob/master/PythonAPI/pycocotools/cocoeval.py}{COCO Python API, bounding-box evaluation implementation}.
+The project uses \code{pycocotools} 2.0.11.
+\end{thebibliography}
+
+\clearpage
+\appendix
+\section{Reproduction and demo}
+\subsection{Environment and data}
+Run the following commands from the project root in a Python 3.11 environment. The example uses a Linux Bash shell with the project's CUDA wheel index. The repository pins Torch 2.7.1, Torchvision 0.22.1 and Ultralytics 8.3.221. The raw directory should contain the original training and validation partitions.
+\begin{Verbatim}[fontsize=\footnotesize]
+python -m pip install torch==2.7.1 torchvision==0.22.1 \
+    --index-url https://download.pytorch.org/whl/cu118
+python -m pip install -r requirements.txt
+python src/prepare_data.py --raw dataset/raw/NEU-DET
+\end{Verbatim}
+Preparation regenerates the machine-specific YOLO path. The SHA-256 digest of \code{data/processed/splits.json} for these experiments is
+\begin{Verbatim}[fontsize=\footnotesize]
+b7551affa06eb9101676af24aedecbd9a1d418f44abbb3ad51f3cc5ddf9ec4da
+\end{Verbatim}
+
+\subsection{Inspect the completed experiment}
+The completed experiment is under \code{runs/outputs}. To rebuild the comparison tables and figures in a separate working copy, use the following commands. The saved metrics include the ablation, so this step needs no training.
+\begin{Verbatim}[fontsize=\footnotesize]
+export NEU_OUTPUTS="$PWD/reproduced-outputs"
+mkdir -p "$NEU_OUTPUTS"
+cp -r runs/outputs/{checkpoints,metrics,predictions} "$NEU_OUTPUTS/"
+python src/generate_report.py
+\end{Verbatim}
+The comparison is in \code{metrics/summary_table.csv}. Timing samples and device details are summarized in \code{metrics/efficiency_benchmark.csv}. The per-class changes appear in \code{metrics/ablation.csv}. The additional AP curves in this paper use the COCO precision tensor for all areas and at most 100 detections, averaged over recall and classes at each IoU.
+
+\subsection{Run the interactive demo}
+With the prepared data and the same output directory, start Streamlit.
+\begin{Verbatim}[fontsize=\small]
+python -m streamlit run app.py
+\end{Verbatim}
+Choose YOLOv8s and a test gallery image to inspect predicted boxes alongside the reference labels. Enable the comparison option and select Faster R-CNN to inspect both on the same frame. Each confidence slider starts at the corresponding validation threshold. Changing confidence or NMS IoU updates the display. The upload option accepts individual images for qualitative review.
+
+\clearpage
+\subsection{Repeat the full experiment}
+To train from the original pre-trained weights, choose a fresh output directory with sufficient storage. The commands below use Bash. Initial weight downloads require network access. On an interrupted run, reuse the same directory and configuration to resume the trainers.
+\begin{Verbatim}[fontsize=\small]
+set -e
+export NEU_OUTPUTS="$PWD/replication"
+for model in fasterrcnn retinanet ssd300; do
+    python src/train_torchvision.py --model "$model"
+done
+for model in yolov8s yolov8m; do
+    python src/train_yolo.py --model "$model"
+done
+\end{Verbatim}
+The coordinator can instead start with the five best checkpoints and training histories from the separate team runs. Each model needs its own boxes exported on both splits. Run the following block in one GPU session for comparable timing.
+\begin{Verbatim}[fontsize=\small]
+for model in fasterrcnn retinanet ssd300 yolov8s yolov8m; do
+    python src/export_predictions.py --model "$model"
+    python src/evaluate.py --model "$model"
+done
+python src/benchmark_efficiency.py
+\end{Verbatim}
+The final stage selects the model from validation accuracy and throughput and trains the two augmentation variants. Retain the same output directory across sessions.
+\begin{Verbatim}[fontsize=\small]
+python src/run_ablation.py
+python src/generate_report.py
+\end{Verbatim}
+For a direct replication of the YOLOv8s ablation when a new run selects another model, pass \code{--top-model yolov8s} to the ablation script.
+
+\subsection{Colab workflow}
+The coordinator notebook is \code{runs/neu_det_final_benchmark_hihi.ipynb}. It expects \code{neu-det-colab.zip} in My Drive. Place the five archives named \code{<model>-results.zip} under \code{neu-det-team/submissions/}. Each archive contains \code{checkpoints/<model>.pt} and \code{metrics/<model>_training.json}. The notebook verifies model settings and the split digest, then generates the missing predictions and metrics. Results persist under \code{neu-det-team/outputs/} in Drive. After a runtime reset, restore the environment and prepare the dataset again before continuing.
+
+\clearpage
+\section{Team contribution}
+\renewcommand{\arraystretch}{1.45}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X p{.29\linewidth}@{}}
+\toprule
+\textbf{Work completed} & \textbf{Contributor(s)}\\\midrule
+Define the research questions, review related work and design the benchmark. & \\[5pt]
+Audit image and XML pairs, remove duplicates and implement the grouped split. & \\[5pt]
+Export COCO and YOLO data and verify coordinate conversions and split isolation. & \\[5pt]
+Implement shared training, checkpoint recovery and prediction adapters. & \\[5pt]
+Train and verify Faster R-CNN ResNet-50 FPN v2. & \\[5pt]
+Train and verify RetinaNet ResNet-50 FPN v2. & \\[5pt]
+Train and verify SSD300 VGG16. & \\[5pt]
+Train and verify YOLOv8s. & \\[5pt]
+Train and verify YOLOv8m. & \\[5pt]
+Integrate team submissions and run the common evaluator and confidence selection. & \\[5pt]
+Measure CPU and GPU performance and analyze the accuracy--throughput frontier. & \\[5pt]
+Run the two YOLOv8s augmentation variants and compare class-specific effects. & \\[5pt]
+Analyze localization and missed instances and prepare quantitative and qualitative figures. & \\[5pt]
+Build the interactive demonstration and document reproduction steps. & \\[5pt]
+Write and review the report, results and limitations. & \\\bottomrule
+\end{tabularx}
+\end{document}

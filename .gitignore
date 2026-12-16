@@ -8,3 +8,14 @@ proposal.docx
 __pycache__/
 dataset/benchmark/
 runs/
+data/raw/*
+!data/raw/.gitkeep
+data/processed/
+outputs/**
+!outputs/checkpoints/
+!outputs/predictions/
+!outputs/metrics/
+!outputs/figures/
+!outputs/*/.gitkeep
+Ultralytics/
+yolov8*.pt

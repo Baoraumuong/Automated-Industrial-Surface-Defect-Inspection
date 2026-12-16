@@ -1,0 +1,6 @@
+raw: data/raw
+processed: data/processed
+split_seed: 2026
+training_seed: 42
+split_ratios: [0.70, 0.15, 0.15]
+classes: [crazing, inclusion, patches, pitted_surface, rolled-in_scale, scratches]

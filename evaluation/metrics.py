@@ -261,8 +261,8 @@ def operating_point_metrics(coco_ground_truth, detections, *, score_threshold):
     return _operating_point(ground_truth["categories"], *_match_detections(ground_truth, retained), threshold)
 
 
-def select_score_threshold(coco_ground_truth, detections, *, thresholds=CONFIDENCE_GRID):
-    """Select one confidence threshold by micro F1 on validation predictions.
+def select_score_threshold(coco_ground_truth, detections, *, thresholds=CONFIDENCE_GRID, macro=False):
+    """Select one confidence threshold by micro F1, or macro F1 when requested.
 
     The smallest threshold wins a tie. Pass the selected score threshold to
     test evaluation without another search.
@@ -275,7 +275,12 @@ def select_score_threshold(coco_ground_truth, detections, *, thresholds=CONFIDEN
     results = (
         _operating_point(ground_truth["categories"], reference_counts, events, threshold) for threshold in grid
     )
-    return {**max(results, key=lambda result: result["f1"]), "threshold_grid": grid}
+    def objective(result):
+        if macro:
+            return sum(row["f1"] for row in result["by_class"].values()) / len(result["by_class"])
+        return result["f1"]
+
+    return {**max(results, key=objective), "threshold_grid": grid}
 
 
 def evaluate_detections(coco_ground_truth, detections, *, score_threshold):

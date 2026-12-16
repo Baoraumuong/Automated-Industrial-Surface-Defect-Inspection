@@ -12,7 +12,7 @@ from evaluation.metrics import AP_SCORE_FLOOR, MAX_DETECTIONS, TIMING_SCORE_THRE
 from evaluation.runner import collect_detections, evaluate_splits, read_json
 from evaluation.runtime import benchmark_runtime
 from models import SSDAdapter, build_ssd_vgg16
-from train_ssd import MODEL_NAME, train_ssd
+from src.train_torchvision import LEGACY_SSD_MODEL_NAME, train_ssd
 
 
 def _split(args, split):
@@ -22,7 +22,7 @@ def _split(args, split):
 def _load_checkpoint(path, split_hash):
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     run = checkpoint["run"]
-    if run["model"] != MODEL_NAME or run["split_hash"] != split_hash:
+    if run["model"] != LEGACY_SSD_MODEL_NAME or run["split_hash"] != split_hash:
         raise ValueError("The checkpoint must be SSD-VGG16 trained with the supplied manifest")
     model = build_ssd_vgg16(pretrained=False)
     model.load_state_dict(checkpoint["model_state_dict"])

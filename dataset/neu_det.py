@@ -127,14 +127,14 @@ def _group_images(images, thumbs, image_indices, supplied_groups):
     return list(members.values()), candidates
 
 
-def _stratify(images, labels, groups):
+def _stratify(images, labels, groups, seed=SEED, fractions=FRACTIONS):
     # Balance image totals and per-class image incidence. An image can have several labels.
     features = np.zeros((len(images), len(CLASS_NAMES) + 1), dtype=np.int64)
     features[:, 0] = 1
     for index, classes in enumerate(labels):
         features[index, sorted(classes)] = 1
     total = features.sum(axis=0)
-    targets = np.asarray(FRACTIONS)[:, None] * total
+    targets = np.asarray(fractions)[:, None] * total
     capacities = targets[:, 0].astype(int)
     remainders = targets[:, 0] - capacities
     for split_index in np.argsort(-remainders, kind="stable")[:len(images) - capacities.sum()]:
@@ -144,7 +144,7 @@ def _stratify(images, labels, groups):
     counts = np.zeros_like(targets, dtype=np.int64)
     contributions = [features[group].sum(axis=0) for group in groups]
     rarity = 1 / np.maximum(total[1:], 1)
-    rng = np.random.default_rng(SEED)
+    rng = np.random.default_rng(seed)
     ordering = sorted(
         rng.permutation(len(groups)).tolist(),
         key=lambda index: (-contributions[index][0], -float(contributions[index][1:] @ rarity)),
@@ -163,7 +163,7 @@ def _stratify(images, labels, groups):
             images[image_index]["split"] = SPLITS[split_index]
 
 
-def build_manifest(root, supplied_groups=None):
+def build_manifest(root, supplied_groups=None, *, seed=SEED, fractions=FRACTIONS):
     """Audit the cleaned export, group related images, and build the project split."""
     root = Path(root)
     image_paths = index_files(root, "images", {".jpg", ".jpeg"})
@@ -215,7 +215,9 @@ def build_manifest(root, supplied_groups=None):
     if supplied_groups is not None and not isinstance(supplied_groups, dict):
         raise ValueError("The supplied group JSON must map image paths to group names.")
     groups, candidates = _group_images(images, thumbs, image_indices, supplied_groups or {})
-    _stratify(images, labels, groups)
+    if len(fractions) != len(SPLITS) or min(fractions) <= 0 or not np.isclose(sum(fractions), 1.0):
+        raise ValueError("Expected three positive split fractions summing to 1.")
+    _stratify(images, labels, groups, seed, fractions)
 
     summary = {
         split: {
@@ -240,8 +242,8 @@ def build_manifest(root, supplied_groups=None):
 
     return {
         "version": MANIFEST_VERSION,
-        "seed": SEED,
-        "split_fractions": dict(zip(SPLITS, FRACTIONS)),
+        "seed": seed,
+        "split_fractions": dict(zip(SPLITS, fractions)),
         "source": "Cleaned NEU-DET export with archive source partitions",
         "source_box_convention": "one-based inclusive Pascal VOC",
         "categories": [{"id": value, "name": name} for name, value in CLASS_TO_ID.items()],
