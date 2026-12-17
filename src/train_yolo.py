@@ -22,6 +22,29 @@ from src.samples import split_hash
 from src.training_curves import training_curves
 
 
+def _rotate_batch_90(batch: dict) -> dict:
+    """Apply random exact 90/180/270-degree rotation to a YOLO batch and its normalized xywh boxes."""
+    im = batch["img"]
+    batch_idx = batch["batch_idx"]
+    bboxes = batch["bboxes"]
+    for i in range(len(im)):
+        k = int(torch.randint(0, 4, (1,)).item())
+        if k == 0:
+            continue
+        im[i] = torch.rot90(im[i], k, dims=(1, 2))
+        mask = batch_idx == i
+        if not mask.any():
+            continue
+        x, y, w, h = bboxes[mask].unbind(dim=-1)
+        if k == 1:  # 90° CCW
+            bboxes[mask] = torch.stack((y, 1.0 - x, h, w), dim=-1)
+        elif k == 2:  # 180°
+            bboxes[mask] = torch.stack((1.0 - x, 1.0 - y, w, h), dim=-1)
+        elif k == 3:  # 270° CCW (90° CW)
+            bboxes[mask] = torch.stack((1.0 - y, x, h, w), dim=-1)
+    return batch
+
+
 def train(name: str, variant: str, smoke: bool, device: str) -> None:
     setup()
     if smoke:
@@ -61,6 +84,7 @@ def train(name: str, variant: str, smoke: bool, device: str) -> None:
         def preprocess_batch(self, batch):
             batch = super().preprocess_batch(batch)
             if variant == "domain":
+                batch = _rotate_batch_90(batch)
                 im = batch["img"]
                 factors = torch.rand(2, len(im), 1, 1, 1, device=im.device) * 0.2 + 0.9
                 mean = im.mean((2, 3), keepdim=True)
@@ -148,7 +172,12 @@ def train(name: str, variant: str, smoke: bool, device: str) -> None:
 
         model.add_callback("on_train_start", restore_patience)
         model.add_callback("on_model_save", record)
-        kwargs = {}
+        kwargs = {
+            "hsv_h": 0.0,
+            "hsv_s": 0.0,
+            "hsv_v": 0.2 if variant == "baseline" else 0.0,
+            "cos_lr": True,
+        }
         if variant != "baseline":
             kwargs.update(
                 mosaic=0.0,
@@ -160,9 +189,6 @@ def train(name: str, variant: str, smoke: bool, device: str) -> None:
                 scale=0.0,
                 shear=0.0,
                 perspective=0.0,
-                hsv_h=0.0,
-                hsv_s=0.0,
-                hsv_v=0.0,
                 fliplr=0.5,
                 flipud=0.5,
             )
@@ -179,7 +205,7 @@ def train(name: str, variant: str, smoke: bool, device: str) -> None:
             cache="ram",
             workers=0,
             amp=gpu,
-            close_mosaic=0 if smoke or variant != "baseline" else 10,
+            close_mosaic=0 if smoke or variant != "baseline" else 15,
             project=str(folder.parent),
             name=tag,
             exist_ok=True,
