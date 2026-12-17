@@ -19,3 +19,7 @@ outputs/**
 !outputs/*/.gitkeep
 Ultralytics/
 yolov8*.pt
+*.pth
+*.pt
+*.json
+.deeplearning/

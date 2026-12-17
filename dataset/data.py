@@ -3,7 +3,9 @@ from filecmp import cmp
 from hashlib import sha256
 from pathlib import Path
 from shutil import copyfile
+import shutil
 from tempfile import TemporaryDirectory
+from time import time
 import xml.etree.ElementTree as ET
 
 
@@ -138,7 +140,16 @@ def export_dataset(raw_dataset, destination):
                 raise FileExistsError(f"{destination} already contains a different export.")
             print(f"Cleaned dataset is up to date at {destination}")
         else:
-            staged.rename(destination)
+            for attempt in range(5):
+                try:
+                    staged.rename(destination)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        shutil.move(str(staged), str(destination))
+                    else:
+                        time.sleep(0.5)
+
             print(f"Cleaned dataset saved to {destination}")
 
     for split in SPLITS:

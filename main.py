@@ -1,29 +1,29 @@
 """Unified NEU-DET Surface Defect Detection Benchmark CLI.
-End-to-End Pipeline Workflow:
-  1. Prepare   : Audit raw NEU-DET images, enforce leak-free grouped splits, and
-                 export standardized COCO & YOLO formats (`data/processed/`).
-                 Example: python main.py prepare
+Pipeline Workflow:
+Prepare : Audit raw NEU-DET images, enforce leak-free grouped splits, and
+        export standardized COCO & YOLO formats (`data/processed/`).
+        Example: python main.py prepare
 
-  2. Train     : Fine-tune baseline detectors (`retinanet`, `fasterrcnn`, `ssd300`,
-                 `yolov8s`, `yolov8m`) and save checkpoints (`outputs/checkpoints/`).
-                 Example: python main.py train --model retinanet --variant baseline
+Training : Fine-tune baseline detectors (`retinanet`, `fasterrcnn`, `ssd300`,
+        `yolov8s`, `yolov8m`) and save checkpoints (`outputs/checkpoints/`).
+        Example: python main.py train --model retinanet --variant baseline
 
-  3. Evaluate  : Export validation/test COCO predictions, pick the optimal F1
-                 confidence threshold on validation, and score held-out test AP.
-                 Example: python main.py evaluate --model retinanet
+Evaluate : Export validation/test COCO predictions, pick the optimal F1
+        confidence threshold on validation, and score held-out test AP.
+        Example: python main.py evaluate --model retinanet
 
-  4. Benchmark : Measure batch-1 CPU/CUDA throughput (FPS), p50/p95 latency,
-                 parameter count, checkpoint size, and peak VRAM.
-                 Example: python main.py benchmark --model retinanet
+Benchmark : Measure batch-1 CPU/CUDA throughput (FPS), p50/p95 latency,
+        parameter count, checkpoint size, and peak VRAM.
+        Example: python main.py benchmark --model retinanet
 
-  5. Ablation  : Select the top baseline detector and evaluate `baseline`,
-                 `minimal`, and `domain` augmentation variants.
-                 Example: python main.py ablation
+Ablation : Select the top baseline detector and evaluate `baseline`,
+        `minimal`, and `domain` augmentation variants.
+        Example: python main.py ablation
 
-  6. Report    : Compile CSV/Markdown summary tables and publication figures
-                 Example: python main.py report
+Report : Compile CSV/Markdown summary tables and publication figures
+        Example: python main.py report
 
-Tip: Append `--smoke-test` to any step above for a fast 1-epoch verification run.
+Note: Append `--smoke-test` to any step above for a fast 1-epoch verification run.
 """
 
 
