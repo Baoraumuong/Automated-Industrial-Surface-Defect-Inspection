@@ -1,18 +1,13 @@
 """Run the same accuracy protocol with a model adapter or saved COCO results."""
 
-import json
-from pathlib import Path
 from typing import Protocol
 
 import numpy as np
 import torch
 
 from .metrics import (
-    AP_SCORE_FLOOR,
-    MAX_DETECTIONS,
-    TIMING_SCORE_THRESHOLD,
+    average_precision,
     evaluate_detections,
-    operating_point_metrics,
     select_score_threshold,
 )
 
@@ -43,13 +38,26 @@ def collect_detections(adapter: DetectionAdapter, dataset, *, batch_size: int = 
                 strict=True,
             ):
                 x1, y1, x2, y2 = box
-                detections.append({
-                    "image_id": image_id,
-                    "category_id": label,
-                    "bbox": [x1, y1, x2 - x1, y2 - y1],
-                    "score": score,
-                })
+                detections.append(
+                    {
+                        "image_id": image_id,
+                        "category_id": label,
+                        "bbox": [x1, y1, x2 - x1, y2 - y1],
+                        "score": score,
+                    }
+                )
     return detections
+
+
+def averages(point: dict) -> dict:
+    return {
+        f"{kind}_{metric}": value
+        for metric in ("precision", "recall", "f1")
+        for kind, value in (
+            ("micro", point[metric]),
+            ("macro", sum(row[metric] for row in point["by_class"].values()) / len(point["by_class"])),
+        )
+    }
 
 
 def evaluate_splits(validation_ground_truth, validation_detections, test_ground_truth, test_detections):
@@ -58,23 +66,22 @@ def evaluate_splits(validation_ground_truth, validation_detections, test_ground_
     test_ids = {image["id"] for image in test_ground_truth["images"]}
     if validation_ids & test_ids:
         raise ValueError("Validation and test must have disjoint image IDs")
-    validation_names = {category["id"]: category["name"] for category in validation_ground_truth["categories"]}
+    validation_names = {
+        category["id"]: category["name"] for category in validation_ground_truth["categories"]
+    }
     test_names = {category["id"]: category["name"] for category in test_ground_truth["categories"]}
     if validation_names != test_names:
         raise ValueError("Validation and test must use the same category map")
 
     selection = select_score_threshold(validation_ground_truth, validation_detections)
-    accuracy = evaluate_detections(test_ground_truth, test_detections, score_threshold=selection["score_threshold"])
+    accuracy = evaluate_detections(
+        test_ground_truth, test_detections, score_threshold=selection["score_threshold"]
+    )
     return {
-        "ap_score_floor": AP_SCORE_FLOOR,
-        "max_detections_per_image": MAX_DETECTIONS,
-        "validation_threshold_selection": selection,
-        "test": accuracy,
-        "test_at_timing_threshold": operating_point_metrics(
-            test_ground_truth, test_detections, score_threshold=TIMING_SCORE_THRESHOLD
-        ),
+        "threshold": selection["score_threshold"],
+        "validation": {
+            **average_precision(validation_ground_truth, validation_detections),
+            **averages(selection),
+        },
+        "test": {**accuracy, **averages(accuracy["operating_point"])},
     }
-
-
-def read_json(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))

@@ -13,7 +13,7 @@ import torch
 from PIL import Image, ImageDraw
 
 from src.artifacts import read_json
-from src.config import CLASSES, MODELS, ROOT, VARIANTS, outputs, processed, run_name
+from src.config import CLASSES, MODELS, VARIANTS, outputs, processed, run_name
 from src.detectors import Detector, setup
 from src.samples import Samples
 from src.selection import select_model
@@ -64,11 +64,6 @@ def inspect(tag, base, image, truth, device, smoke, column):
     report = out / "metrics" / f"{tag}_evaluation.json"
     threshold = read_json(report)["threshold"] if report.exists() else 0.25
     nms_default = MODELS[name]["nms"]
-    if tag == "SSD300 · historical run":
-        threshold = read_json(path.with_name("test.json"))["validation_threshold_selection"][
-            "score_threshold"
-        ]
-        nms_default = 0.60
     with column:
         st.subheader(tag)
         confidence = st.slider("Confidence", 0.001, 1.0, float(threshold), 0.001, key=tag + "conf")
@@ -99,18 +94,16 @@ def inspect(tag, base, image, truth, device, smoke, column):
         right.metric("Estimated FPS", f"{1 / elapsed:.1f}")
         counts = Counter(r["class"] for r in rows)
         st.caption(
-            " · ".join(f"{c} {n}" for c, n in counts.items()) or "No defects detected at this threshold."
+            " · ".join(f"{c} {n}" for c, n in counts.items())
+            or "No defects detected at this threshold."
         )
         if rows:
             st.dataframe(rows, hide_index=True)
 
 
 def main():
-    archived = ROOT / "runs" / "ssd-42-lr001-e100" / "best.pt"
-    have_archive = archived.is_file() and archived.with_name("test.json").is_file()
     smoke = "--smoke-test" in sys.argv or (
-        not have_archive
-        and not any((outputs(False) / "checkpoints").glob("*.pt"))
+        not any((outputs(False) / "checkpoints").glob("*.pt"))
         and any((outputs(True) / "checkpoints").glob("*.pt"))
     )
     out = outputs(smoke)
@@ -124,18 +117,18 @@ def main():
             path = out / "checkpoints" / f"{tag}.pt"
             if path.exists():
                 base[tag] = (model, path)
-    if not base and not smoke and have_archive:
-        base["SSD300 · historical run"] = ("ssd300", archived)
     if not base:
         st.info(
-            "Train a detector to populate outputs/checkpoints, or launch with -- --smoke-test to inspect a smoke run."
+            "Train a detector or set NEU_OUTPUTS to the folder containing checkpoints/ and metrics/."
         )
         return
     complete = [
         m
         for m in MODELS
         if m in base
-        and all((out / "metrics" / f"{m}_{part}.json").exists() for part in ("evaluation", "efficiency"))
+        and all(
+            (out / "metrics" / f"{m}_{part}.json").exists() for part in ("evaluation", "efficiency")
+        )
     ]
     best = select_model(smoke, complete) if complete else next(iter(base))
     chosen = st.sidebar.selectbox("Model", list(base), index=list(base).index(best))

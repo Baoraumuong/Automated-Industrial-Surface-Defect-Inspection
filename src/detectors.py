@@ -13,8 +13,10 @@ from torch import nn
 from torchvision.models import detection
 from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 
-from models.ssd_vgg16 import build_ssd_vgg16, grayscale_to_rgb_tensor
+from evaluation.metrics import AP_SCORE_FLOOR, MAX_DETECTIONS
+from models.ssd_vgg16 import build_ssd_vgg16
 from src.config import CLASSES, DATA, MODELS, outputs
+from src.samples import grayscale_to_rgb_tensor
 
 
 def setup() -> None:
@@ -45,22 +47,22 @@ def build_tv(name: str, pretrained: bool, smoke: bool):
     cfg = MODELS[name]
     classes = len(CLASSES) + 1
     if name == "ssd300":
-        model = build_ssd_vgg16(pretrained=pretrained)
-        model.nms_thresh = cfg["nms"]
-        return model
-    kwargs = dict(
-        min_size=320 if smoke else cfg["min_size"],
-        max_size=320 if smoke else cfg["max_size"],
-        weights="DEFAULT" if pretrained else None,
-        weights_backbone=None,
-    )
+        return build_ssd_vgg16(pretrained=pretrained, num_classes=classes, nms=cfg["nms"])
+    kwargs = {
+        "min_size": 320 if smoke else cfg["min_size"],
+        "max_size": 320 if smoke else cfg["max_size"],
+        "weights": "DEFAULT" if pretrained else None,
+        "weights_backbone": None,
+    }
     if name == "fasterrcnn":
-        model = detection.fasterrcnn_resnet50_fpn_v2(**kwargs, box_score_thresh=0.001)
+        model = detection.fasterrcnn_resnet50_fpn_v2(**kwargs, box_score_thresh=AP_SCORE_FLOOR)
         model.roi_heads.box_predictor = FastRCNNPredictor(
             model.roi_heads.box_predictor.cls_score.in_features, classes
         )
     elif name == "retinanet":
-        model = detection.retinanet_resnet50_fpn_v2(**kwargs, score_thresh=0.001, detections_per_img=100)
+        model = detection.retinanet_resnet50_fpn_v2(
+            **kwargs, score_thresh=AP_SCORE_FLOOR, detections_per_img=MAX_DETECTIONS
+        )
         head = model.head.classification_head
         head.num_classes = classes
         head.cls_logits = nn.Conv2d(
@@ -77,7 +79,7 @@ def build_tv(name: str, pretrained: bool, smoke: bool):
 class Detector:
     def __init__(self, name: str, model, device: str, smoke: bool = False):
         self.name, self.model, self.device, self.smoke = name, model, device, smoke
-        self.score = 0.001
+        self.score = AP_SCORE_FLOOR
         self.nms = MODELS[name]["nms"]
 
     @classmethod
@@ -105,15 +107,15 @@ class Detector:
                 device=torch.device(self.device),
                 conf=self.score,
                 iou=self.nms,
-                max_det=100,
+                max_det=MAX_DETECTIONS,
                 verbose=False,
             )
             return [
-                dict(
-                    boxes=r.boxes.xyxy.cpu(),
-                    labels=r.boxes.cls.long().cpu() + 1,
-                    scores=r.boxes.conf.cpu(),
-                )
+                {
+                    "boxes": r.boxes.xyxy.cpu(),
+                    "labels": r.boxes.cls.long().cpu() + 1,
+                    "scores": r.boxes.conf.cpu(),
+                }
                 for r in results
             ]
         post = self.model.roi_heads if self.name == "fasterrcnn" else self.model

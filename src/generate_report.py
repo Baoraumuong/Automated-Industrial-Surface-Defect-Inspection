@@ -33,7 +33,7 @@ def qualitative(plt, folder, metrics, model, smoke):
         gt = ds.boxes[im["id"]]
         predicted = preds[im["id"]]
         score = operating_point_metrics(
-            dict(images=[im], annotations=gt, categories=ds.coco["categories"]),
+            {"images": [im], "annotations": gt, "categories": ds.coco["categories"]},
             predicted,
             score_threshold=report["threshold"],
         )
@@ -67,7 +67,12 @@ def qualitative(plt, folder, metrics, model, smoke):
                 ax.add_patch(Rectangle((x, y), w, h, fill=False, edgecolor=color, lw=1.3))
                 label = CLASSES[c] + (f" {box['score']:.2f}" if "score" in box else "")
                 ax.text(
-                    x, y, label, fontsize=7, color="white", bbox=dict(facecolor=color, pad=1, alpha=0.85)
+                    x,
+                    y,
+                    label,
+                    fontsize=7,
+                    color="white",
+                    bbox={"facecolor": color, "pad": 1, "alpha": 0.85},
                 )
             ax.set_title(title)
             ax.axis("off")

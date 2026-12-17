@@ -37,7 +37,7 @@ class ThresholdTests(unittest.TestCase):
             "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [2, 3, 5, 4]}],
         }
         preds = [
-            dict(image_id=1, category_id=c, bbox=[2, 3, 5, 4], score=s)
+            {"image_id": 1, "category_id": c, "bbox": [2, 3, 5, 4], "score": s}
             for c, s in [(1, 0.7), (2, 0.9), (1, 0.8)]
         ]
         row = operating_point_metrics(truth, preds, score_threshold=0.5)

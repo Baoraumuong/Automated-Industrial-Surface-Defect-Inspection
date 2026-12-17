@@ -1,12 +1,12 @@
-"""Torchvision training helpers shared by the SSD and benchmark trainers."""
+"""Torchvision training helpers for augmentation and optimization."""
 
 import math
 from pathlib import Path
 
 import torch
 
-from models.ssd_vgg16 import grayscale_to_rgb_tensor
 from src.artifacts import atomic_writer
+from src.samples import grayscale_to_rgb_tensor
 
 FLIP_PROBABILITY = 0.5
 

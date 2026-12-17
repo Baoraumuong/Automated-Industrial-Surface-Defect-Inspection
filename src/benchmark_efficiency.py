@@ -12,6 +12,7 @@ if __package__ in (None, ""):
     add_project_root()
 
 
+from evaluation.metrics import TIMING_SCORE_THRESHOLD
 from src.artifacts import read_json, write_csv, write_json
 from src.config import MODELS, outputs, parser
 from src.detectors import Detector, setup
@@ -41,15 +42,15 @@ def benchmark(name: str, smoke: bool) -> dict:
     path = out / "checkpoints" / f"{name}.pt"
     samples = Samples("test", smoke)
     images = [samples.pixels(i) for i in range(len(samples))]
-    row = dict(
-        model=name,
-        checkpoint_mb=path.stat().st_size / 1e6,
-        params_m=None,
-        cpu=cpu_name(),
-        cpu_threads=torch.get_num_threads(),
-        gpu=None,
-        peak_vram_mb=None,
-    )
+    row = {
+        "model": name,
+        "checkpoint_mb": path.stat().st_size / 1e6,
+        "params_m": None,
+        "cpu": cpu_name(),
+        "cpu_threads": torch.get_num_threads(),
+        "gpu": None,
+        "peak_vram_mb": None,
+    }
     for device in ("cpu", "cuda"):
         for field in ("fps", "p50_ms", "p95_ms", "iterations"):
             row[f"{device}_{field}"] = None
@@ -59,7 +60,7 @@ def benchmark(name: str, smoke: bool) -> dict:
         detector = Detector.load(name, path, device, smoke)
         model = detector.model.model if name.startswith("yolo") else detector.model
         row["params_m"] = sum(p.numel() for p in model.parameters()) / 1e6
-        detector.score = 0.25
+        detector.score = TIMING_SCORE_THRESHOLD
         warm, repeats = (1, 2) if smoke else ((20, 200) if gpu else (10, 100))
         timings = []
         start = perf_counter()

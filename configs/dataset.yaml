@@ -1,4 +1,4 @@
-raw: data/raw
+raw: dataset/raw
 processed: data/processed
 split_seed: 2026
 training_seed: 42

@@ -10,12 +10,11 @@ from contextlib import redirect_stdout
 from io import StringIO
 from math import isfinite
 
-
 AP_SCORE_FLOOR = 0.001
 MAX_DETECTIONS = 100
 MATCH_IOU_THRESHOLD = 0.50
 TIMING_SCORE_THRESHOLD = 0.25
-CONFIDENCE_GRID = (AP_SCORE_FLOOR, *(step / 20 for step in range(1, 20)))
+CONFIDENCE_GRID = tuple(step / 100 for step in range(5, 96))
 
 
 def _box(box, *, allow_empty=False):
@@ -36,7 +35,11 @@ def _prepare_inputs(ground_truth, detections):
     category_names = {category["name"] for category in categories}
     if not image_ids or len(image_ids) != len(images):
         raise ValueError("Ground truth needs at least one image and unique image IDs")
-    if not category_ids or len(category_ids) != len(categories) or len(category_names) != len(categories):
+    if (
+        not category_ids
+        or len(category_ids) != len(categories)
+        or len(category_names) != len(categories)
+    ):
         raise ValueError("Ground truth needs categories with unique IDs and names")
 
     def validate_ids(record):
@@ -57,12 +60,14 @@ def _prepare_inputs(ground_truth, detections):
         area = float(annotation.get("area", box[2] * box[3]))
         if not isfinite(area) or area <= 0:
             raise ValueError(f"Invalid area for COCO annotation {annotation_id!r}")
-        annotations.append({
-            **annotation,
-            "bbox": box,
-            "area": area,
-            "iscrowd": int(annotation.get("iscrowd", 0)),
-        })
+        annotations.append(
+            {
+                **annotation,
+                "bbox": box,
+                "area": area,
+                "iscrowd": int(annotation.get("iscrowd", 0)),
+            }
+        )
 
     by_image = defaultdict(list)
     for detection in detections:
@@ -71,12 +76,14 @@ def _prepare_inputs(ground_truth, detections):
         if not 0 <= score <= 1:
             raise ValueError(f"Detection score must be between 0 and 1, got {score!r}")
         if score >= AP_SCORE_FLOOR:
-            by_image[detection["image_id"]].append({
-                "image_id": detection["image_id"],
-                "category_id": detection["category_id"],
-                "bbox": _box(detection["bbox"], allow_empty=True),
-                "score": score,
-            })
+            by_image[detection["image_id"]].append(
+                {
+                    "image_id": detection["image_id"],
+                    "category_id": detection["category_id"],
+                    "bbox": _box(detection["bbox"], allow_empty=True),
+                    "score": score,
+                }
+            )
 
     # The cap applies across classes. COCOeval alone caps each category.
     retained = []
@@ -86,7 +93,7 @@ def _prepare_inputs(ground_truth, detections):
     return {**ground_truth, "annotations": annotations}, retained
 
 
-def _average_precision(ground_truth, detections):
+def _coco_evaluator(ground_truth, detections):
     from pycocotools.coco import COCO
     from pycocotools.cocoeval import COCOeval
 
@@ -115,7 +122,14 @@ def _average_precision(ground_truth, detections):
         evaluator.params.maxDets = [1, 10, MAX_DETECTIONS]
         evaluator.evaluate()
         evaluator.accumulate()
+    return evaluator
 
+
+def _average_precision(ground_truth, detections):
+    return _ap_summary(_coco_evaluator(ground_truth, detections))
+
+
+def _ap_summary(evaluator):
     # Axes are IoU, recall, category, area range, and maximum detections.
     precision = evaluator.eval["precision"][:, :, :, 0, -1]
 
@@ -127,15 +141,15 @@ def _average_precision(ground_truth, detections):
         "map_50_95": percent(precision),
         "map_50": percent(precision[0]),
         "ap_by_class": {
-            actual.cats[category_id]["name"]: {
+            evaluator.cocoGt.cats[category_id]["name"]: {
                 "category_id": int(category_id),
                 "ap_50_95": percent(precision[:, :, index]),
                 "ap_50": percent(precision[0, :, index]),
             }
             for index, category_id in enumerate(evaluator.params.catIds)
         },
-        "num_images": len(ground_truth["images"]),
-        "num_detections": len(detections),
+        "num_images": len(evaluator.cocoGt.imgs),
+        "num_detections": len(evaluator.cocoDt.anns),
     }
 
 
@@ -146,6 +160,40 @@ def average_precision(coco_ground_truth, detections):
     from mAP, following COCOeval conventions.
     """
     return _average_precision(*_prepare_inputs(coco_ground_truth, detections))
+
+
+def precision_recall(ground_truth, detections):
+    """Compute AP and the IoU 0.50 and 0.75 curves from one COCO evaluation."""
+    ground_truth, detections = _prepare_inputs(ground_truth, detections)
+    evaluator = _coco_evaluator(ground_truth, detections)
+    ap = _ap_summary(evaluator)
+    precision = evaluator.eval["precision"][:, :, :, 0, -1]
+    rows = []
+    for iou in (0.50, 0.75):
+        index = abs(evaluator.params.iouThrs - iou).argmin()
+        ap_values = precision[index]
+        if iou == 0.75:
+            valid = ap_values[ap_values >= 0]
+            ap["map_75"] = float(valid.mean() * 100) if valid.size else None
+        for category_index, category_id in enumerate(evaluator.params.catIds):
+            name = evaluator.cocoGt.cats[category_id]["name"]
+            values = ap_values[:, category_index]
+            if iou == 0.75:
+                ap["ap_by_class"][name]["ap_75"] = (
+                    float(values.mean() * 100) if (values >= 0).any() else None
+                )
+            if not (values >= 0).any():
+                continue
+            rows.extend(
+                {
+                    "class": name,
+                    "iou": iou,
+                    "recall": round(100 * recall, 8),
+                    "precision": 100 * float(value),
+                }
+                for recall, value in zip(evaluator.params.recThrs, values, strict=True)
+            )
+    return ap, rows
 
 
 def _iou(box, target, crowd):
@@ -159,32 +207,39 @@ def _iou(box, target, crowd):
     return intersection / union if union > 0 else 0.0
 
 
-def _match_detections(ground_truth, detections):
+def _match_detections(ground_truth, detections, *, trace=None):
     by_image = defaultdict(list)
     for annotation in ground_truth["annotations"]:
         by_image[annotation["image_id"]].append(annotation)
 
     reference_counts = Counter(
-        annotation["category_id"] for annotation in ground_truth["annotations"] if not annotation["iscrowd"]
+        annotation["category_id"]
+        for annotation in ground_truth["annotations"]
+        if not annotation["iscrowd"]
     )
     matched = set()
     events = []
-    for detection in detections:
+    for index, detection in enumerate(detections):
         category_id = detection["category_id"]
+        target_id = None
         overlaps = [
             (target, _iou(detection["bbox"], target["bbox"], target["iscrowd"]))
             for target in by_image[detection["image_id"]]
         ]
         same_class = [(target, iou) for target, iou in overlaps if target["category_id"] == category_id]
         candidates = [
-            (target, iou) for target, iou in same_class
+            (target, iou)
+            for target, iou in same_class
             if iou >= MATCH_IOU_THRESHOLD and not target["iscrowd"] and target["id"] not in matched
         ]
         if candidates:
             best, _ = max(candidates, key=lambda candidate: candidate[1])
-            matched.add(best["id"])
+            target_id = best["id"]
+            matched.add(target_id)
             outcome = "true_positives"
         elif any(iou >= MATCH_IOU_THRESHOLD and target["iscrowd"] for target, iou in same_class):
+            if trace is not None:
+                trace[index] = ("crowd_ignored", None)
             continue
         elif any(iou >= MATCH_IOU_THRESHOLD for _, iou in same_class):
             outcome = "duplicate"
@@ -195,6 +250,8 @@ def _match_detections(ground_truth, detections):
         else:
             outcome = "background"
         events.append((detection["score"], category_id, outcome))
+        if trace is not None:
+            trace[index] = (outcome, target_id)
     return reference_counts, events
 
 
@@ -214,7 +271,8 @@ def _counts_report(counts, num_ground_truth):
         "false_positives": false_positives,
         "false_negatives": false_negatives,
         "false_positive_breakdown": {
-            outcome: counts[outcome] for outcome in ("duplicate", "incorrect_class", "localization", "background")
+            outcome: counts[outcome]
+            for outcome in ("duplicate", "incorrect_class", "localization", "background")
         },
     }
 
@@ -238,7 +296,9 @@ def _operating_point(categories, reference_counts, events, threshold):
         "iou_threshold": MATCH_IOU_THRESHOLD,
         **_counts_report(counts, sum(reference_counts.values())),
         "by_class": {
-            category["name"]: _counts_report(by_category[category["id"]], reference_counts[category["id"]])
+            category["name"]: _counts_report(
+                by_category[category["id"]], reference_counts[category["id"]]
+            )
             for category in categories
         },
     }
@@ -258,11 +318,13 @@ def operating_point_metrics(coco_ground_truth, detections, *, score_threshold):
     """
     threshold = _confidence(score_threshold)
     ground_truth, retained = _prepare_inputs(coco_ground_truth, detections)
-    return _operating_point(ground_truth["categories"], *_match_detections(ground_truth, retained), threshold)
+    return _operating_point(
+        ground_truth["categories"], *_match_detections(ground_truth, retained), threshold
+    )
 
 
-def select_score_threshold(coco_ground_truth, detections, *, thresholds=CONFIDENCE_GRID, macro=False):
-    """Select one confidence threshold by micro F1, or macro F1 when requested.
+def select_score_threshold(coco_ground_truth, detections, *, thresholds=CONFIDENCE_GRID, macro=True):
+    """Select one confidence threshold by macro F1, or micro F1 when requested.
 
     The smallest threshold wins a tie. Pass the selected score threshold to
     test evaluation without another search.
@@ -273,8 +335,10 @@ def select_score_threshold(coco_ground_truth, detections, *, thresholds=CONFIDEN
     ground_truth, retained = _prepare_inputs(coco_ground_truth, detections)
     reference_counts, events = _match_detections(ground_truth, retained)
     results = (
-        _operating_point(ground_truth["categories"], reference_counts, events, threshold) for threshold in grid
+        _operating_point(ground_truth["categories"], reference_counts, events, threshold)
+        for threshold in grid
     )
+
     def objective(result):
         if macro:
             return sum(row["f1"] for row in result["by_class"].values()) / len(result["by_class"])

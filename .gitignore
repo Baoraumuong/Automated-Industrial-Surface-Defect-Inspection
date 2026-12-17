@@ -1,21 +1,27 @@
-demo.py
-neu-steel-defects-100-accuracy-and-where-it-ends.ipynb
-notebook.docx
-dataset/raw
-dataset/cleaned
-venv
-proposal.docx
+# Local Python environments and caches
+/venv/
+/.venv/
 __pycache__/
-dataset/benchmark/
-runs/
-data/raw/*
-!data/raw/.gitkeep
-data/processed/
-outputs/**
-!outputs/checkpoints/
-!outputs/predictions/
-!outputs/metrics/
-!outputs/figures/
-!outputs/*/.gitkeep
-Ultralytics/
-yolov8*.pt
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Datasets, experiments and model weights
+/dataset/raw/
+/dataset/cleaned/
+/dataset/benchmark/
+/data/
+/outputs/
+/runs/
+/Ultralytics/
+/coco/
+/historical/
+*.pt
+
+# Distribution archives and LaTeX build files
+*.zip
+/report/*.aux
+/report/*.log
+/report/*.out
+/report/*.toc

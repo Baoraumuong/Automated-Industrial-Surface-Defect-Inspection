@@ -1,26 +1,22 @@
+import xml.etree.ElementTree as ET
 from collections import Counter
 from filecmp import cmp
 from hashlib import sha256
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
-import xml.etree.ElementTree as ET
 
-
-DATASET_DIR = Path(__file__).resolve().parent
-RAW_DIR = DATASET_DIR / "raw"
-EXPORT_DIR = DATASET_DIR / "cleaned"
 DATASET_SLUG = "kaustubhdikshit/neu-surface-defect-database"
 SPLITS = ("train", "validation")
 
 
-def get_raw_dataset():
-    raw_dataset = RAW_DIR / "NEU-DET"
+def get_raw_dataset(raw_dir):
+    raw_dataset = raw_dir / "NEU-DET"
     if not raw_dataset.is_dir():
         import kagglehub
 
-        RAW_DIR.mkdir(parents=True, exist_ok=True)
-        kagglehub.dataset_download(DATASET_SLUG, output_dir=str(RAW_DIR))
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        kagglehub.dataset_download(DATASET_SLUG, output_dir=str(raw_dir))
     return raw_dataset
 
 
@@ -46,8 +42,10 @@ def pair_annotations(images, annotations):
     train_crazing = ("train", "crazing_240")
     validation_crazing = ("validation", "crazing_240")
     if (
-        train_crazing in images and train_crazing not in annotations
-        and validation_crazing not in images and validation_crazing in annotations
+        train_crazing in images
+        and train_crazing not in annotations
+        and validation_crazing not in images
+        and validation_crazing in annotations
     ):
         annotations[train_crazing] = annotations.pop(validation_crazing)
 
@@ -102,7 +100,9 @@ def same_export(staged, destination):
     if not destination.is_dir() or destination.is_symlink():
         return False
     staged_files = {path.relative_to(staged) for path in staged.rglob("*") if path.is_file()}
-    existing_files = {path.relative_to(destination) for path in destination.rglob("*") if path.is_file()}
+    existing_files = {
+        path.relative_to(destination) for path in destination.rglob("*") if path.is_file()
+    }
     return staged_files == existing_files and all(
         cmp(staged / path, destination / path, shallow=False) for path in staged_files
     )
@@ -144,7 +144,3 @@ def export_dataset(raw_dataset, destination):
     for split in SPLITS:
         print(f"{split}: {image_counts[split]:,} images, {box_counts[split]:,} boxes")
     print(f"Removed {removed_objects:,} repeated object records")
-
-
-if __name__ == "__main__":
-    export_dataset(get_raw_dataset(), EXPORT_DIR)

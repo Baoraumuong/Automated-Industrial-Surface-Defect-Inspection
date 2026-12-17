@@ -13,8 +13,8 @@ if __package__ in (None, ""):
     add_project_root()
 
 
-from dataset.data import export_dataset
-from dataset.neu_det import CLASS_NAMES, _coco_view, build_manifest
+from dataset.data import export_dataset, get_raw_dataset
+from dataset.neu_det import CLASS_NAMES, build_manifest, coco_view
 from src.artifacts import write_json
 from src.config import CLASSES, DATA, ROOT, parser, processed
 
@@ -46,7 +46,7 @@ def smoke_subset(coco: dict, by_image: dict, images_per_class: int) -> dict:
 def export_split(
     clean: Path, dest: Path, manifest: dict, original_split: str, split: str, smoke: bool
 ) -> set[int]:
-    coco = _coco_view(manifest, original_split)
+    coco = coco_view(manifest, original_split)
     by_id = defaultdict(list)
     for a in coco["annotations"]:
         by_id[a["image_id"]].append(a)
@@ -106,13 +106,13 @@ def prepare(raw: Path, smoke: bool) -> None:
         write_json(dest / "splits.json", manifest)
         (dest / "yolo" / "data.yaml").write_text(
             yaml.safe_dump(
-                dict(
-                    path=str((dest / "yolo").resolve()),
-                    train="images/train",
-                    val="images/val",
-                    test="images/test",
-                    names=CLASSES,
-                )
+                {
+                    "path": str((dest / "yolo").resolve()),
+                    "train": "images/train",
+                    "val": "images/val",
+                    "test": "images/test",
+                    "names": CLASSES,
+                }
             )
         )
     print("Verified unique decoded pixels and disjoint duplicate groups.")
@@ -120,11 +120,16 @@ def prepare(raw: Path, smoke: bool) -> None:
 
 if __name__ == "__main__":
     p = parser(__doc__)
-    default_raw = ROOT / DATA["raw"]
-    p.add_argument(
-        "--raw",
-        type=Path,
-        default=default_raw if any(default_raw.rglob("*.xml")) else ROOT / "dataset" / "raw",
+    source = p.add_mutually_exclusive_group()
+    source.add_argument(
+        "--raw", type=Path, help="Directory containing NEU-DET or its train and validation folders"
+    )
+    source.add_argument(
+        "--download", action="store_true", help="Fetch NEU-DET with KaggleHub if needed"
     )
     args = p.parse_args()
-    prepare(args.raw, args.smoke_test)
+    default_raw = ROOT / DATA["raw"]
+    if not (default_raw / "NEU-DET").is_dir() and (ROOT / "data/raw/NEU-DET").is_dir():
+        default_raw = ROOT / "data/raw"
+    raw = get_raw_dataset(ROOT / DATA["raw"]) if args.download else args.raw or default_raw
+    prepare(raw, args.smoke_test)

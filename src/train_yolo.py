@@ -72,14 +72,14 @@ def train(name: str, variant: str, smoke: bool, device: str) -> None:
     folder = out / "native" / tag
     report_path = out / "metrics" / f"{tag}_training.json"
     published = out / "checkpoints" / f"{tag}.pt"
-    recipe = dict(
-        model=name,
-        variant=variant,
-        seed=DATA["training_seed"],
-        split=split_hash(smoke),
-        cfg=cfg,
-        smoke=smoke,
-    )
+    recipe = {
+        "model": name,
+        "variant": variant,
+        "seed": DATA["training_seed"],
+        "split": split_hash(smoke),
+        "cfg": cfg,
+        "smoke": smoke,
+    }
     recipe_path = folder / "recipe.json"
     if recipe_path.exists() and read_json(recipe_path) != recipe:
         raise ValueError(f"Resume settings differ in {folder}")
@@ -131,14 +131,14 @@ def train(name: str, variant: str, smoke: bool, device: str) -> None:
                 trainer.stop = True
             write_json(
                 progress,
-                dict(
-                    seconds=elapsed + perf_counter() - started,
-                    peak_train_mb=peak,
-                    epoch=trainer.epoch + 1,
-                    finished=bool(trainer.stop),
-                    best_epoch=trainer.stopper.best_epoch,
-                    best_fitness=float(trainer.stopper.best_fitness),
-                ),
+                {
+                    "seconds": elapsed + perf_counter() - started,
+                    "peak_train_mb": peak,
+                    "epoch": trainer.epoch + 1,
+                    "finished": bool(trainer.stop),
+                    "best_epoch": trainer.stopper.best_epoch,
+                    "best_fitness": float(trainer.stopper.best_fitness),
+                },
             )
 
         def restore_patience(trainer):
@@ -200,12 +200,12 @@ def train(name: str, variant: str, smoke: bool, device: str) -> None:
     training_curves(out, tag, history)
     write_json(
         report_path,
-        dict(
-            recipe=recipe,
-            history=history,
-            peak_train_mb=peak if gpu else None,
-            seconds=elapsed + perf_counter() - started,
-        ),
+        {
+            "recipe": recipe,
+            "history": history,
+            "peak_train_mb": peak if gpu else None,
+            "seconds": elapsed + perf_counter() - started,
+        },
     )
     if gpu:
         torch.cuda.empty_cache()

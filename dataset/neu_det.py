@@ -1,19 +1,15 @@
-"""Freeze an audited NEU-DET split and expose COCO and Torchvision targets."""
+"""Freeze an audited NEU-DET split and build COCO annotations."""
 
-import argparse
+import xml.etree.ElementTree as ET
 from collections import defaultdict
 from hashlib import sha256
 from io import BytesIO
-import json
 from pathlib import Path
-from uuid import uuid4
-import xml.etree.ElementTree as ET
 
 import numpy as np
 from PIL import Image
 
-from .data import DATASET_DIR, EXPORT_DIR, index_files
-
+from .data import index_files
 
 CLASS_NAMES = (
     "crazing",
@@ -60,13 +56,15 @@ def _read_annotations(path, image, width, height):
         # NEU-DET uses one-based inclusive VOC pixel indices. COCO uses pixel edges.
         x, y = xmin - 1, ymin - 1
         box_width, box_height = xmax - x, ymax - y
-        annotations.append({
-            "category_id": CLASS_TO_ID[label],
-            "bbox": [x, y, box_width, box_height],
-            "area": box_width * box_height,
-            "iscrowd": 0,
-            "voc_difficult": obj.findtext("difficult") == "1",
-        })
+        annotations.append(
+            {
+                "category_id": CLASS_TO_ID[label],
+                "bbox": [x, y, box_width, box_height],
+                "area": box_width * box_height,
+                "iscrowd": 0,
+                "voc_difficult": obj.findtext("difficult") == "1",
+            }
+        )
     if not annotations:
         raise ValueError(f"{path} contains no annotated defects.")
     return sha256(source).hexdigest(), annotations
@@ -79,7 +77,7 @@ def _near_duplicate_matches(thumbs):
     norms = np.linalg.norm(features, axis=1, keepdims=True)
     np.divide(features, norms, out=features, where=norms > 0)
     for start in range(0, len(features), 256):
-        scores = features[start:start + 256] @ features.T
+        scores = features[start : start + 256] @ features.T
         rows, cols = np.nonzero(scores >= NEAR_DUPLICATE_CORRELATION)
         for row, col in zip(rows, cols):
             left, right = start + int(row), int(col)
@@ -103,10 +101,12 @@ def _group_images(images, thumbs, image_indices, supplied_groups):
     candidates = []
     for left, right, score in _near_duplicate_matches(thumbs):
         join(left, right)
-        candidates.append({
-            "images": [images[left]["file_name"], images[right]["file_name"]],
-            "correlation": score,
-        })
+        candidates.append(
+            {
+                "images": [images[left]["file_name"], images[right]["file_name"]],
+                "correlation": score,
+            }
+        )
 
     known_groups = {}
     for filename, group_id in sorted(supplied_groups.items()):
@@ -137,7 +137,7 @@ def _stratify(images, labels, groups, seed=SEED, fractions=FRACTIONS):
     targets = np.asarray(fractions)[:, None] * total
     capacities = targets[:, 0].astype(int)
     remainders = targets[:, 0] - capacities
-    for split_index in np.argsort(-remainders, kind="stable")[:len(images) - capacities.sum()]:
+    for split_index in np.argsort(-remainders, kind="stable")[: len(images) - capacities.sum()]:
         capacities[split_index] += 1
     targets[:, 0] = capacities
 
@@ -153,7 +153,7 @@ def _stratify(images, labels, groups, seed=SEED, fractions=FRACTIONS):
     for index in ordering:
         contribution = contributions[index]
         residual = counts - targets
-        cost = (((residual + contribution) ** 2 - residual ** 2) / scale).sum(axis=1)
+        cost = (((residual + contribution) ** 2 - residual**2) / scale).sum(axis=1)
         fits = counts[:, 0] + contribution[0] <= capacities
         if fits.any():
             cost[~fits] = np.inf
@@ -197,16 +197,18 @@ def build_manifest(root, supplied_groups=None, *, seed=SEED, fractions=FRACTIONS
 
         image_id = len(images) + 1
         pixel_indices[pixel_hash] = image_indices[filename] = len(images)
-        images.append({
-            "id": image_id,
-            "file_name": filename,
-            "width": width,
-            "height": height,
-            "image_sha256": sha256(image_bytes).hexdigest(),
-            "pixel_sha256": pixel_hash,
-            "annotation_file": xml_path.relative_to(root).as_posix(),
-            "annotation_sha256": annotation_hash,
-        })
+        images.append(
+            {
+                "id": image_id,
+                "file_name": filename,
+                "width": width,
+                "height": height,
+                "image_sha256": sha256(image_bytes).hexdigest(),
+                "pixel_sha256": pixel_hash,
+                "annotation_file": xml_path.relative_to(root).as_posix(),
+                "annotation_sha256": annotation_hash,
+            }
+        )
         thumbs.append(np.asarray(thumbnail).ravel())
         labels.append({box["category_id"] for box in boxes})
         for box in boxes:
@@ -263,125 +265,14 @@ def build_manifest(root, supplied_groups=None, *, seed=SEED, fractions=FRACTIONS
     }
 
 
-def _coco_view(manifest, split):
+def coco_view(manifest, split):
     images = [image for image in manifest["images"] if image["split"] == split]
     image_ids = {image["id"] for image in images}
     return {
         "info": {"description": f"NEU-DET project {split} split"},
         "images": [
-            {key: image[key] for key in ("id", "file_name", "width", "height")}
-            for image in images
+            {key: image[key] for key in ("id", "file_name", "width", "height")} for image in images
         ],
-        "annotations": [
-            box for box in manifest["annotations"] if box["image_id"] in image_ids
-        ],
+        "annotations": [box for box in manifest["annotations"] if box["image_id"] in image_ids],
         "categories": manifest["categories"],
     }
-
-
-def _write_exports(output, manifest):
-    output = Path(output)
-    payloads = {"manifest.json": manifest}
-    payloads.update({f"{split}.coco.json": _coco_view(manifest, split) for split in SPLITS})
-    encoded = {
-        name: (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-        for name, payload in payloads.items()
-    }
-
-    if not output.exists():
-        output.parent.mkdir(parents=True, exist_ok=True)
-        staged = output.parent / f".neu-det-split-{uuid4().hex}"
-        staged.mkdir()
-        try:
-            for name, content in encoded.items():
-                (staged / name).write_bytes(content)
-            try:
-                staged.rename(output)
-            except OSError:
-                if not output.is_dir():
-                    raise
-        finally:
-            if staged.exists():
-                for name in encoded:
-                    (staged / name).unlink(missing_ok=True)
-                staged.rmdir()
-
-    if not output.is_dir() or any(
-        not (output / name).is_file() or (output / name).read_bytes() != content
-        for name, content in encoded.items()
-    ):
-        raise FileExistsError(f"{output} already exists with different split files. Choose a new output path.")
-    return sha256(encoded["manifest.json"]).hexdigest()
-
-
-class NEUDETDataset:
-    """Load one frozen split with untouched pixels and original-image targets."""
-
-    def __init__(self, root, manifest, split):
-        if split not in SPLITS:
-            raise ValueError(f"Unknown project split {split!r}. Choose one of {SPLITS}.")
-        self.root = Path(root)
-        manifest_file = Path(manifest)
-        source = manifest_file.read_bytes()
-        records = json.loads(source)
-        if records["version"] != MANIFEST_VERSION:
-            raise ValueError(f"Unsupported NEU-DET manifest version in {manifest_file}.")
-        self.split_hash = sha256(source).hexdigest()
-        self.split = split
-        self.coco = _coco_view(records, split)
-        self._images = [image for image in records["images"] if image["split"] == split]
-        self._annotations = defaultdict(list)
-        for box in self.coco["annotations"]:
-            self._annotations[box["image_id"]].append(box)
-
-    def __len__(self):
-        return len(self._images)
-
-    def __getitem__(self, index):
-        import torch
-
-        image = self._images[index]
-        path = self.root / image["file_name"]
-        source = path.read_bytes()
-        if sha256(source).hexdigest() != image["image_sha256"]:
-            raise ValueError(f"{path} differs from the frozen manifest.")
-        with Image.open(BytesIO(source)) as decoded:
-            pixels = np.array(decoded.convert("L"), dtype=np.uint8)
-
-        image_id = image["id"]
-        annotations = self._annotations[image_id]
-        boxes = []
-        for annotation in annotations:
-            x, y, width, height = annotation["bbox"]
-            boxes.append([x, y, x + width, y + height])
-        return pixels, {
-            "boxes": torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4),
-            "labels": torch.tensor([box["category_id"] for box in annotations], dtype=torch.int64),
-            "image_id": torch.tensor(image_id, dtype=torch.int64),
-            "area": torch.tensor([box["area"] for box in annotations], dtype=torch.float32),
-            "iscrowd": torch.tensor([box["iscrowd"] for box in annotations], dtype=torch.int64),
-        }
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=EXPORT_DIR, help="Root of the cleaned NEU-DET export.")
-    parser.add_argument("--output", type=Path, default=DATASET_DIR / "benchmark", help="Frozen split directory.")
-    parser.add_argument(
-        "--groups",
-        type=Path,
-        help="Optional JSON mapping cleaned-root-relative image paths to acquisition or review group names.",
-    )
-    args = parser.parse_args()
-    supplied_groups = json.loads(args.groups.read_text(encoding="utf-8")) if args.groups else None
-    manifest = build_manifest(args.root, supplied_groups)
-    split_hash = _write_exports(args.output, manifest)
-    print(f"Manifest {args.output / 'manifest.json'}")
-    print(f"SHA-256 {split_hash}")
-    for split, summary in manifest["audit"]["splits"].items():
-        print(f"{split}: {summary['images']:,} images, {summary['boxes']:,} boxes, {summary['groups']:,} groups")
-    print(f"Grouped {len(manifest['audit']['near_duplicate_screen']['pairs_grouped'])} near-duplicate candidate pairs")
-
-
-if __name__ == "__main__":
-    main()

@@ -1,0 +1,437 @@
+% Group 13 | IT3320E | 15 slides, 16:9
+% Compile twice with XeLaTeX, or once with Tectonic. No shell escape needed.
+% Keep the four report figures beside this file for the illustrated version.
+% Without the figures the corresponding frames use native LaTeX tables.
+\documentclass[10pt,aspectratio=169]{beamer}
+\usetheme{Madrid}
+\setbeamertemplate{navigation symbols}{}
+\setbeamersize{text margin left=3mm,text margin right=3mm}
+\usepackage{booktabs,tikz}
+\IfFileExists{lato.sty}{\usepackage[defaultsans]{lato}}{\usepackage{lmodern}}
+\definecolor{keyblue}{HTML}{1F4E99}
+\definecolor{warningred}{HTML}{B63818}
+\newcommand{\key}[1]{\textcolor{keyblue}{\textbf{#1}}}
+\newcommand{\loss}[1]{\textcolor{warningred}{\textbf{#1}}}
+\newcommand{\apf}{AP$_{50}$}
+\newcommand{\aps}{AP$_{75}$}
+\newcommand{\heading}[1]{\thesection.\ \insertsectionhead\enspace---\enspace#1}
+\newcommand{\spacedrows}{\renewcommand{\arraystretch}{1.25}}
+\graphicspath{{./}{report/}}
+\newcommand{\withfigure}[3]{\IfFileExists{#1}{#2}{\IfFileExists{report/#1}{#2}{#3}}}
+\title[Steel Surface Defect Inspection]{Automated Industrial Surface Defect Inspection}
+\subtitle{Comparing five detectors and refining YOLOv8s on NEU-DET}
+\author[Group 13]{Dinh Gia Bao \and Nguyen Le Hoang \and Tran Hong Ha \and Nguyen Kieu Phuc An}
+\institute[]{Group 13 --- Deep Learning IT3320E\\
+Hanoi University of Science and Technology\\
+Lecturer Dr. Tran Van Dang}
+\date{December 2026}
+\hypersetup{pdfauthor={Group 13, Hanoi University of Science and Technology},
+  pdftitle={Automated Industrial Surface Defect Inspection on NEU-DET}}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Contents}
+  \begin{enumerate}
+    \item Introduction
+    \item Problem Formulation
+    \item Dataset
+    \item Implementation
+    \item Experiments
+    \item Analysis
+    \item Discussion
+    \item Conclusion
+  \end{enumerate}
+\end{frame}
+
+\section{Introduction}
+\begin{frame}{\heading{What does an inspector need to see?}}
+\begin{columns}[onlytextwidth,c]
+  \begin{column}{.53\textwidth}
+    \begin{itemize}
+      \item \key{202 of 270 test images} contain more than one annotated defect.
+      \item A system can flag a frame after finding one scratch and still miss two others.
+      \item Each extra box also takes time to review. We count both missed defects and false alarms.
+    \end{itemize}
+  \end{column}
+  \begin{column}{.43\textwidth}
+    \begin{block}{Research questions}
+      \begin{enumerate}
+        \item Which detector combines accuracy with fast inference?
+        \item Can a finer grid or a different box loss improve localization?
+        \item Which model finds the most defects at the same false-positive count?
+      \end{enumerate}
+    \end{block}
+  \end{column}
+\end{columns}
+\end{frame}
+
+\section{Problem Formulation}
+\begin{frame}{\heading{When does a box count as a detection?}}
+\begin{columns}[onlytextwidth,c]
+  \begin{column}{.46\textwidth}
+    \centering
+    \textbf{A three-pixel shift}\par\medskip
+    \begin{tikzpicture}[x=0.145cm,y=0.145cm,font=\small]
+      \foreach \y/\w/\score in {12/30/0.82,0/9/0.50}{
+        \fill[keyblue!14] (3,\y) rectangle (\w,\y+7);
+        \draw[keyblue,thick] (0,\y) rectangle (\w,\y+7);
+        \draw[warningred,dashed,thick] (3,\y) rectangle (\w+3,\y+7);
+        \node[right] at (35,\y+3.5) {\score};
+        \node[below] at (\w/2,\y) {\w\,px};
+      }
+      \node at (38,21) {IoU};
+    \end{tikzpicture}\par\smallskip
+    {\footnotesize\textcolor{keyblue}{Solid reference box}\quad
+    \textcolor{warningred}{Dashed prediction}}
+    \[
+      \mathrm{IoU}=\frac{\text{area of overlap}}{\text{area of union}}
+    \]
+  \end{column}
+  \begin{column}{.50\textwidth}
+    \begin{itemize}
+      \item Each prediction gives a box, a class and a confidence score. Intersection over union (IoU) measures box overlap.
+      \item At IoU $\geq 0.50$, match a prediction to one unused box of the same class.
+      \item \key{Macro F1} averages the six class F1 scores at a confidence threshold chosen on validation.
+      \item \key{Mean average precision (mAP)} summarizes the ranked predictions across six classes and ten IoU thresholds from 0.50 to 0.95.
+    \end{itemize}
+  \end{column}
+\end{columns}
+\end{frame}
+
+\section{Dataset}
+\begin{frame}{\heading{Six types of steel surface defects}}
+\begin{columns}[onlytextwidth,c]
+  \begin{column}{.33\textwidth}
+    \begin{block}{NEU-DET after cleaning}
+      \centering
+      \key{1,799} grayscale images\\
+      \key{4,183} annotated boxes\\
+      \key{200 $\times$ 200} pixels per image
+    \end{block}
+    \smallskip
+    \small On the test set, the median pitted-surface box covers 59\% of the frame. The median inclusion covers only 4.5\%.
+  \end{column}
+  \begin{column}{.63\textwidth}
+    \centering
+    \withfigure{examples.png}{
+      \includegraphics[width=.95\linewidth]{examples.png}
+      \par{\footnotesize Cyan boxes mark the training annotations.}
+    }{
+      \small\spacedrows
+      \begin{tabular}{@{}lrr@{}}
+        \toprule Defect class & Test boxes & Median area\\\midrule
+        Crazing & 106 & 20.95\%\\
+        Inclusion & 156 & 4.52\%\\
+        Patches & 135 & 9.72\%\\
+        Pitted surface & 63 & 58.91\%\\
+        Rolled-in scale & 93 & 13.86\%\\
+        Scratches & 79 & 7.92\%\\\bottomrule
+      \end{tabular}
+    }
+  \end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{\heading{Keeping similar images in the same split}}
+\centering
+\withfigure{audit.pdf}{
+  \includegraphics[width=.76\linewidth]{audit.pdf}\par
+  {\footnotesize The left pair has identical pixels but different boxes. The right pair has a thumbnail correlation of 0.9806.}
+}{}
+\medskip
+\begin{columns}[onlytextwidth,c]
+  \begin{column}{.53\textwidth}
+    \small
+    \begin{itemize}
+      \item We removed one duplicate image and three repeated box annotations.
+      \item We grouped 26 pairs with thumbnail correlation $\geq 0.98$ before splitting the data.
+      \item All five detectors used the same image IDs.
+    \end{itemize}
+  \end{column}
+  \begin{column}{.44\textwidth}
+    \centering\small\spacedrows
+    \begin{tabular}{@{}lrrr@{}}
+      \toprule Split & Images & Groups & Boxes\\\midrule
+      Train & 1,259 & 1,245 & 2,947\\
+      Validation & 270 & 267 & 604\\
+      Test & 270 & 268 & 632\\\bottomrule
+    \end{tabular}
+  \end{column}
+\end{columns}
+\end{frame}
+
+\section{Implementation}
+\begin{frame}{\heading{Training and comparing five detectors}}
+\centering
+{\small\spacedrows
+\begin{tabular*}{.95\linewidth}{@{\extracolsep{\fill}}llrrrr@{}}
+  \toprule
+  \textbf{Detector} & \textbf{Prediction method} & \textbf{Input side} & \textbf{Batch} & \textbf{Epochs} & \textbf{Best epoch}\\
+  \midrule
+  Faster R-CNN & Two-stage proposals & 800 px & 2 & 26 & 24\\
+  RetinaNet & Anchors with focal loss & 800 px & 2 & 24 & 14\\
+  SSD300 & Multiscale default boxes & 300 px & 4 & 49 & 34\\
+  YOLOv8s & Anchor-free, small & 640 px & 8 & 80 & 79\\
+  YOLOv8m & Anchor-free, medium & 640 px & 4 & 80 & 80\\
+  \bottomrule
+\end{tabular*}\par}
+\medskip
+\begin{block}{Common evaluation}
+  We fine-tuned COCO weights with seed 42 and scored all models in original image coordinates. We chose the detector with the highest validation mAP among those on the accuracy--speed frontier.
+\end{block}
+{\small We timed one image at a time on a Tesla T4, from decoded pixels to boxes returned to the CPU.}
+\end{frame}
+
+\section{Experiments}
+\begin{frame}{\heading{YOLOv8s led on validation mAP and speed}}
+\centering
+{\small\spacedrows
+\begin{tabular*}{.94\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+  \toprule
+  & \multicolumn{2}{c}{Model selection} & \multicolumn{3}{c}{Held-out test set}\\
+  \cmidrule(lr){2-3}\cmidrule(l){4-6}
+  Detector & Val. mAP & T4 FPS & \apf & mAP & Macro F1\\\midrule
+  Faster R-CNN & 36.19 & 7.08 & 75.09 & 38.51 & \key{72.70}\\
+  RetinaNet & 31.52 & 11.41 & 68.18 & 31.75 & 64.93\\
+  SSD300 & 34.78 & 31.69 & 72.96 & 35.51 & 71.80\\
+  YOLOv8s & \key{41.71} & \key{73.53} & 75.66 & \key{41.62} & 70.88\\
+  YOLOv8m & 41.15 & 36.96 & \key{76.11} & 41.57 & 70.39\\
+  \bottomrule
+\end{tabular*}\par}
+\smallskip
+{\footnotesize Accuracy metrics are percentages. FPS measures images per second at batch size one.}
+\medskip
+\begin{itemize}
+  \item YOLOv8s processed \key{nearly twice as many frames per second} as YOLOv8m.
+  \item Their test mAP differed by just 0.05 points. The paired 95\% bootstrap interval for the difference was $[-1.39,1.40]$ points.
+  \item Faster R-CNN led on macro F1 at its selected confidence threshold.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{\heading{How much did augmentation matter?}}
+\begin{columns}[onlytextwidth,c]
+  \begin{column}{.48\textwidth}
+    \centering
+    \withfigure{augmentation.pdf}{
+      \includegraphics[width=\linewidth]{augmentation.pdf}
+      \par{\footnotesize Validation curves from the YOLO trainer.}
+    }{
+      \small\spacedrows
+      \begin{tabular}{@{}lrr@{}}
+        \toprule Policy & Best epoch & Val. mAP\\\midrule
+        Standard & 79 & \key{41.71}\\
+        Flips & 49 & 36.83\\
+        Flips + intensity & 70 & 36.69\\\bottomrule
+      \end{tabular}
+    }
+  \end{column}
+  \begin{column}{.49\textwidth}
+    \centering\small\spacedrows
+    \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+      \toprule
+      & \multicolumn{3}{c}{Test set, 632 defects}\\
+      \cmidrule(l){2-4}
+      Policy & mAP (\%) & Misses & False alarms\\\midrule
+      Standard & \key{41.62} & \key{165} & 203\\
+      Flips & 36.65 & 206 & 188\\
+      Flips + intensity & 35.70 & 212 & 185\\
+      \bottomrule
+    \end{tabular*}
+    \par\smallskip{\footnotesize Each run used its own validation-selected threshold.}
+  \end{column}
+\end{columns}
+\medskip
+\begin{block}{What changed across the three YOLOv8s runs?}
+  All three trained for 80 epochs. Replacing mosaic, scaling and other transforms with flips alone reduced false alarms by 15 but missed \loss{41 more defects}. Adding brightness and contrast changes
+  to flips increased misses by another six.
+\end{block}
+\small Several transforms changed together, so we cannot isolate the effect of mosaic.
+\end{frame}
+
+\begin{frame}{\heading{Where did YOLOv8s go wrong?}}
+\begin{columns}[onlytextwidth,c]
+  \begin{column}{.63\textwidth}
+    \centering
+    \withfigure{detections.png}{
+      \includegraphics[width=.92\linewidth]{detections.png}
+      \par{\footnotesize Annotations above, predictions at confidence 0.31 below.}
+    }{
+      \small\spacedrows
+      \begin{tabular}{@{}lrrr@{}}
+        \toprule Test image & Matches & False alarms & Misses\\\midrule
+        Scratches 1227 & 3 & 0 & 0\\
+        Crazing 49 & 0 & 0 & 3\\
+        Rolled-in scale 974 & 0 & 1 & 1\\\bottomrule
+      \end{tabular}
+      \par\smallskip Test examples at 0.31 confidence.
+    }
+  \end{column}
+  \begin{column}{.34\textwidth}
+    \begin{block}{Test errors}
+      \key{113 of 203} false positives overlapped a defect of the right class but fell short of 0.50 IoU.
+    \end{block}
+    \small
+    In image 974, the predicted box covered about 25 of the 70 annotated pixels in height.
+    \par\medskip
+    That single prediction counted as both a \loss{false alarm} and a \loss{miss}.
+  \end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{\heading{Two changes to YOLOv8s}}
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+  box/.style={draw=structure.fg!65,fill=structure.fg!6,rounded corners=2pt,
+              align=center,minimum height=8mm,font=\small,inner xsep=6pt},
+  edge/.style={->,>=stealth,semithick,draw=black!65}]
+  \node[box] (p3) at (0,0) {P3 features\\$80\times80$};
+  \node[box] (p2) at (0,1.35) {Backbone P2\\$160\times160$};
+  \node[box] (up) at (2.8,0) {Upsample $2\times$};
+  \node[box] (fuse) at (2.8,1.35) {Concatenate\\and fuse};
+  \node[box] (extra) at (6,1.35) {New P2 grid\\25,600 locations};
+  \node[box] (base) at (6,0) {P3, P4 and P5 grids\\8,400 locations};
+  \node[box] (all) at (9.5,.675) {Four scales\\\key{34,000 locations}};
+  \draw[edge] (p2)--(fuse);
+  \draw[edge] (p3)--(up);
+  \draw[edge] (up)--(fuse);
+  \draw[edge] (fuse)--(extra);
+  \draw[edge] (p3.south) -- ++(0,-.28) -| (base.south);
+  \draw[edge] (extra.east) -- ++(.5,0) |- (all.west);
+  \draw[edge] (base.east) -- ++(.5,0) |- (all.west);
+\end{tikzpicture}
+\begin{columns}[onlytextwidth,T]
+  \begin{column}{.48\linewidth}
+    \begin{block}{P2 changes where the model predicts}
+      A stride-four grid cuts the spacing from eight pixels to four. Does it help recover narrow defects?
+    \end{block}
+  \end{column}
+  \begin{column}{.49\linewidth}
+    \begin{block}{Efficient IoU changes the training loss}
+      Efficient IoU (EIoU) replaces the aspect-ratio penalty in Complete IoU (CIoU) with separate width and height penalties.
+    \end{block}
+  \end{column}
+\end{columns}
+\medskip
+\small We tested each change alone and both together. Test errors motivated the study, so we compare these four checkpoints on \key{validation data only}.
+\end{frame}
+
+\section{Analysis}
+\begin{frame}{\heading{EIoU led on mAP and the hybrid led at IoU 0.75}}
+\centering
+{\small\spacedrows
+\begin{tabular*}{.94\linewidth}{@{\extracolsep{\fill}}lllrrr@{}}
+  \toprule
+  Model & Grids & Box loss & \apf\ (\%) & \aps\ (\%) & mAP (\%)\\\midrule
+  Baseline & P3--P5 & CIoU & 72.16 & 41.20 & 41.71\\
+  EIoU & P3--P5 & EIoU & \key{74.02} & 41.52 & \key{42.86}\\
+  P2 & P2--P5 & CIoU & 72.09 & 40.91 & 41.21\\
+  Hybrid & P2--P5 & EIoU & 72.09 & \key{42.54} & 42.73\\
+  \bottomrule
+\end{tabular*}\par}
+\medskip
+\begin{columns}[onlytextwidth,c]
+  \begin{column}{.55\linewidth}
+    \centering
+    {\small\textbf{Validation mAP change from baseline (points)}}\par\smallskip
+    \begin{tikzpicture}[x=1.1cm,y=.53cm,font=\footnotesize]
+      \foreach \x in {-2,-1,0,1,2}{
+        \draw[black!13] (\x,-.4) -- (\x,2.4);
+        \node[below] at (\x,-.4) {$\x$};
+      }
+      \draw[black!60,dashed] (0,-.4) -- (0,2.4);
+      \foreach \name/\y/\lo/\midval/\hi/\val in
+        {EIoU/2/-.36/1.15/2.39/+1.15,P2/1/-1.87/-.51/.91/-0.51,Hybrid/0/-.43/1.02/2.37/+1.02}{
+        \node[left] at (-2.08,\y) {\name};
+        \draw[keyblue,line width=1.2pt] (\lo,\y)--(\hi,\y);
+        \fill[keyblue] (\midval,\y) circle (2pt);
+        \node[right] at (2.48,\y) {$\val$};
+      }
+    \end{tikzpicture}
+    \par{\footnotesize Paired 95\% intervals from 1,000 group bootstrap samples.}
+  \end{column}
+  \begin{column}{.42\linewidth}
+    \small
+    \begin{itemize}
+      \item EIoU improved mAP with both heads. It gained 1.15 points over baseline and 1.52 points when added to P2.
+      \item All three intervals against baseline include zero. The ranking could change on another sample.
+    \end{itemize}
+  \end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{\heading{How many defects can we find at 211 false alarms?}}
+\centering
+{\small Each model gets its own confidence threshold on the same 604 validation defects.\par}
+\medskip
+{\small\spacedrows
+\begin{tabular*}{.96\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+  \toprule
+  &\multicolumn{2}{c}{At 211 false positives}&\multicolumn{2}{c}{Compared with baseline}&At 442 true positives\\
+  \cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-6}
+  Model & Detected & Recall (\%) & Gained & Lost & False positives\\\midrule
+  Baseline & \key{442} & \key{73.18} & --- & --- & \key{211}\\
+  EIoU & 441 & 73.01 & 31 & 32 & 212\\
+  P2 & 432 & 71.52 & 30 & 40 & \loss{247}\\
+  Hybrid & 439 & 72.68 & 29 & 32 & 223\\\bottomrule
+\end{tabular*}\par}
+\medskip
+\begin{block}{The one-defect gap hides 63 disagreements}
+  EIoU and the baseline both found 410 defects. EIoU recovered 31 baseline misses and lost 32 baseline detections. It found \key{three more rolled-in scale defects} but \loss{six fewer crazing defects}.
+\end{block}
+\small The baseline set the budget at confidence 0.31. We matched each annotation at most once at IoU $\geq 0.50$.
+\end{frame}
+
+\section{Discussion}
+\begin{frame}{\heading{Did the finer grid help detect narrow defects?}}
+\centering
+{\small\textbf{Recall by the shorter side of each validation box at confidence 0.31}\par}
+\medskip
+{\small\spacedrows
+\begin{tabular*}{.93\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+  \toprule
+  Short side & Boxes & Baseline & EIoU & P2 & Hybrid\\\midrule
+  Below 20 px & 63 & \key{88.89\%} & 87.30\% & 84.13\% & 84.13\%\\
+  20--39 px & 179 & 77.09\% & 77.65\% & \key{79.33\%} & 78.77\%\\
+  40 px or more & 362 & \key{68.51\%} & 67.68\% & 66.02\% & 68.23\%\\\bottomrule
+\end{tabular*}\par}
+\medskip
+\begin{itemize}
+  \item \key{Below 20 pixels}, the baseline found 56 defects. P2 and the hybrid each found 53. Scratches and inclusions accounted for 61 of the 63 boxes.
+  \item \key{At 20--39 pixels}, P2 gained four detections over the baseline. Among larger boxes, it lost nine.
+  \item The group at 40 pixels or more includes 97 of 100 crazing boxes. Differences in class mix make it hard to isolate the effect of size.
+\end{itemize}
+\end{frame}
+
+\section{Conclusion}
+\begin{frame}{8. Conclusion, limitations and next experiments}
+\begin{block}{Which model should we use for the inspection prototype?}
+  Keep \key{YOLOv8s with standard augmentation}. It achieved \key{41.62\% test mAP} at
+  \key{73.53 frames/s} on a Tesla T4. It also detected the most defects at the validation
+  false-positive budget. EIoU is the first variant we would retest.
+\end{block}
+\medskip
+\begin{columns}[onlytextwidth,T]
+  \begin{column}{.48\textwidth}
+    \textbf{Limits of the evidence}
+    \begin{itemize}
+      \item Each model used one training seed.
+      \item Every image contains a defect. We cannot estimate alarms on clean steel.
+      \item We measured inference speed only for the five original detectors.
+    \end{itemize}
+  \end{column}
+  \begin{column}{.48\textwidth}
+    \textbf{Next experiments}
+    \begin{itemize}
+      \item Repeat all four variants with matched seeds and measure their latency.
+      \item Freeze thresholds before testing on new strips, including clean material.
+      \item Review the 108 defects all four models missed at 211 false positives.
+    \end{itemize}
+  \end{column}
+\end{columns}
+\end{frame}
+
+\end{document}

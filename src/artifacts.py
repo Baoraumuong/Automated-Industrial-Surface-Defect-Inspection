@@ -4,10 +4,16 @@ import csv
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from hashlib import file_digest
 from io import StringIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import BinaryIO
+
+
+def sha256_path(path: Path) -> str:
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
 
 
 def read_json(path: str | Path):

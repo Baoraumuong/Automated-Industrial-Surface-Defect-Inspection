@@ -1,17 +1,25 @@
 """Read prepared NEU-DET images and detection targets."""
 
 from collections import defaultdict
-from hashlib import sha256
 
 import numpy as np
+import torch
 from PIL import Image
 
-from src.artifacts import read_json
+from src.artifacts import read_json, sha256_path
 from src.config import processed
 
 
 def split_hash(smoke: bool) -> str:
-    return sha256((processed(smoke) / "splits.json").read_bytes()).hexdigest()
+    return sha256_path(processed(smoke) / "splits.json")
+
+
+def grayscale_to_rgb_tensor(image: np.ndarray) -> torch.Tensor:
+    """Replicate a decoded uint8 grayscale image into a float32 CHW tensor."""
+    if image.ndim != 2 or image.dtype != np.uint8 or image.size == 0:
+        raise ValueError("Expected a nonempty 2D uint8 grayscale image.")
+    rgb = np.repeat(image[None, :, :], 3, axis=0)
+    return torch.from_numpy(rgb).to(dtype=torch.float32).div_(255)
 
 
 class Samples:
@@ -31,8 +39,6 @@ class Samples:
             return np.array(im.convert("L"))
 
     def __getitem__(self, index: int):
-        import torch
-
         image_id = self.images[index]["id"]
         boxes, labels = [], []
         for annotation in self.boxes[image_id]:
